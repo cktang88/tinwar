@@ -1453,12 +1453,23 @@ function drawWearCracks(ctx: CanvasRenderingContext2D, list: readonly Solid[]) {
 
 const SPRITE_PAD = 8;
 const SPRITE_BUDGET = 48_000_000;
-const sprites = new Map<string, HTMLCanvasElement>();
+type WallSprite = HTMLCanvasElement | ImageBitmap;
+const sprites = new Map<string, WallSprite>();
+const closeWall = (c: WallSprite) => { if ('close' in c) c.close(); };
+let wallWorker: Worker | null | undefined;
+const requested = new Set<string>();
 let spritePixels = 0;
-onMapChange(() => { sprites.clear(); spritePixels = 0; });
+onMapChange(() => {
+  wallWorker?.terminate();
+  wallWorker = undefined;
+  requested.clear();
+  for (const c of sprites.values()) closeWall(c);
+  sprites.clear();
+  spritePixels = 0;
+});
 // Keep sprites on screen hot. Dropping the entire cache at the pixel limit made a single new wall
 // trigger a repaint of every visible wall, particularly on a 2x display.
-function cachedWall(key: string): HTMLCanvasElement | undefined {
+function cachedWall(key: string): WallSprite | undefined {
   const image = sprites.get(key);
   if (image) {
     sprites.delete(key);
@@ -1467,13 +1478,14 @@ function cachedWall(key: string): HTMLCanvasElement | undefined {
   return image;
 }
 
-function keepWall(key: string, image: HTMLCanvasElement) {
+function keepWall(key: string, image: WallSprite) {
   const pixels = image.width * image.height;
   while (spritePixels + pixels > SPRITE_BUDGET && sprites.size) {
     const oldest = sprites.keys().next().value!;
     const old = sprites.get(oldest)!;
     spritePixels -= old.width * old.height;
     sprites.delete(oldest);
+    closeWall(old);
   }
   spritePixels += pixels;
   sprites.set(key, image);
@@ -1533,7 +1545,7 @@ function finishSprite(g: CanvasRenderingContext2D, s: Solid, scale: number): voi
   g.restore();
 }
 
-function spriteOf(s: Solid, scale: number): HTMLCanvasElement {
+function spriteOf(s: Solid, scale: number): WallSprite {
   const wear = s.wear ? Math.round(s.wear * 20) / 20 : 0;
   const cast = shadowsOn(s).length;
   const key = `${s.kind}${s.x},${s.y},${s.w},${s.h}|${wear}|${scale}|${cast}`;
@@ -1569,30 +1581,38 @@ function spriteOf(s: Solid, scale: number): HTMLCanvasElement {
   return image;
 }
 
-/**
- * Long walls used to run their entire painter every frame, even a 6000 px hedge at the edge of
- * the screen. Preserve that painter (no sprite face stretch or extra rim) and its place behind
- * the short walls. Leave room for protruding rebar. Fall back to the direct path on canvas limits.
- */
+// A long hedge can take thousands of paths. Baking the whole thing at 2x on its first
+// frame is a hitch of its own. Use the ground worker bundle and keep painting directly
+// until its bitmap arrives. Cheap walls are faster to draw directly even after baking.
+export type WallJob = { t: 'wall'; key: string; s: Solid; scale: number; pad: number; w: number; h: number };
+export type WallResult = { key: string; image: ImageBitmap | null };
+
 function drawLongWall(ctx: CanvasRenderingContext2D, s: Solid, scale: number): boolean {
-  const pad = 28;
-  const key = `long|${s.kind}${s.x},${s.y},${s.w},${s.h}|${scale}`;
-  let c = cachedWall(key);
-  if (!c) {
-    const w = Math.ceil((s.w + pad * 2) * scale), h = Math.ceil((s.h + pad * 2 + FOOT) * scale);
-    if (w * h > 4_000_000 || Math.max(w, h) > 16384) return false;
-    c = document.createElement('canvas');
-    c.width = w;
-    c.height = h;
-    const g = c.getContext('2d');
-    if (!g) return false;
-    g.setTransform(scale, 0, 0, scale, (pad - s.x) * scale, (pad - s.y) * scale);
-    paintSolids(g, [s]);
-    if (g.isContextLost?.() === true) return false;
-    keepWall(key, c);
+  if (s.kind !== 'hedge' && s.kind !== 'rubble' && s.kind !== 'rgberm') return false;
+  const pad = 28; // protruding rebar
+  const key = `long|${shapeKey(s)}|${scale}`;
+  const c = cachedWall(key);
+  if (c) {
+    ctx.drawImage(c, s.x - pad, s.y - pad, c.width / scale, c.height / scale);
+    return true;
   }
-  ctx.drawImage(c, s.x - pad, s.y - pad, c.width / scale, c.height / scale);
-  return true;
+  if (requested.has(key) || wallWorker === null || typeof OffscreenCanvas === 'undefined' || typeof Worker === 'undefined') return false;
+  const w = Math.ceil((s.w + pad * 2) * scale), h = Math.ceil((s.h + pad * 2 + FOOT) * scale);
+  if (w * h > 4_000_000 || Math.max(w, h) > 16384) return false;
+  try {
+    if (!wallWorker) {
+      const active = wallWorker = new Worker(new URL('./ground.js', import.meta.url), { type: 'module' });
+      active.onmessage = ({ data: { key, image } }: MessageEvent<WallResult>) => {
+        if (wallWorker !== active || !requested.has(key)) { image?.close(); return; }
+        // A failed size stays marked so a canvas limit doesn't cause a request every frame.
+        if (image) { requested.delete(key); keepWall(key, image); }
+      };
+      active.onerror = () => { if (wallWorker === active) { active.terminate(); wallWorker = null; } };
+    }
+    requested.add(key);
+    wallWorker.postMessage({ t: 'wall', key, s, scale, pad, w, h } satisfies WallJob);
+  } catch { wallWorker?.terminate(); wallWorker = null; }
+  return false;
 }
 
 /**

@@ -5,8 +5,8 @@
  * stands in for; the game's typeface is loaded here too, so painted lettering measures and draws as it does on the page.
  */
 const scope = self as unknown as {
-  onmessage: ((e: MessageEvent<ToGround>) => void) | null;
-  postMessage: (m: FromGround, transfer?: Transferable[]) => void;
+  onmessage: ((e: MessageEvent<ToGround | WallJob>) => void) | null;
+  postMessage: (m: FromGround | WallResult, transfer?: Transferable[]) => void;
   fonts?: FontFaceSet;
   document?: unknown;
 };
@@ -15,7 +15,7 @@ scope.document ??= { createElement: () => new OffscreenCanvas(1, 1) };
 import type { WallView } from '../shared/protocol.ts';
 import type { MapId } from '../shared/maps.ts';
 import { floorPlanOf, portablePlan, type FloorPlan } from './floor.ts';
-import { groundLayerSide, groundTransform, mapSolids, paintStaticGround } from './tilt.ts';
+import { groundLayerSide, groundTransform, mapSolids, paintSolids, paintStaticGround, type WallJob, type WallResult } from './tilt.ts';
 import './themes/index.ts';
 
 export type ToGround = { t: 'bake'; id: number; map: MapId; size: number; walls: WallView[] };
@@ -35,6 +35,19 @@ const loadFaces = () => (faces ??= Promise.all(FACES.map(([weight, style]) => {
 
 scope.onmessage = async (e) => {
   const m = e.data;
+  if (m.t === 'wall') {
+    const { s, scale, pad, key } = m;
+    try {
+      const c = new OffscreenCanvas(m.w, m.h);
+      const g = c.getContext('2d')!;
+      g.setTransform(scale, 0, 0, scale, (pad - s.x) * scale, (pad - s.y) * scale);
+      paintSolids(g as unknown as CanvasRenderingContext2D, [s]);
+      if (g.isContextLost?.()) throw new Error('wall canvas lost');
+      const image = c.transferToImageBitmap();
+      scope.postMessage({ key, image }, [image]);
+    } catch { scope.postMessage({ key, image: null }); }
+    return;
+  }
   if (m.t !== 'bake') return;
   try {
     await Promise.race([loadFaces(), new Promise((r) => setTimeout(r, 3000))]);

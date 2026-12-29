@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildingSolid, crateSolid, createGroundCache, drawSolids, FACE, FOOT, groundLayerSide, LIGHT, LIP, MATERIALS, paintSolids, shadowHull, standsUp, wallSolids, type Solid } from '../src/client/tilt.ts';
+import { buildingSolid, crateSolid, createGroundCache, drawSolids, FACE, FOOT, groundLayerSide, LIGHT, LIP, MATERIALS, paintSolids, shadowHull, standsUp, wallSolids, type Solid, type WallJob, type WallResult } from '../src/client/tilt.ts';
 import { ROYALE, WORLD } from '../src/shared/defs.ts';
 import { enterMap } from '../src/client/mapscope.ts';
 import { MAPS } from '../src/shared/maps.ts';
@@ -74,10 +74,10 @@ test('drawSolids blits one cached sprite per solid, farthest first, and paints e
   assert.equal(calls.filter((c) => c.name === 'stroke').length, strokes, 'but paints nothing new');
 });
 
-test('long wall art is reused and a hot sprite survives a full cache of other walls', () => {
+test('a hot sprite survives a full cache of other walls', () => {
   const { ctx, calls } = recorder();
   ctx.getTransform = () => ({ a: 2 }) as DOMMatrix;
-  const wall = (x: number): Solid => ({ kind: 'water', x, y: 400, w: 1400, h: 520 });
+  const wall = (x: number): Solid => ({ kind: 'water', x, y: 400, w: 860, h: 860 });
   const stamp = (s: Solid) => {
     calls.length = 0;
     drawSolids(ctx, [s]);
@@ -97,6 +97,42 @@ test('long wall art is reused and a hot sprite survives a full cache of other wa
   enterMap('park');
   assert.notEqual(stamp(wall(1)), hot, 'even recently used art is released on map changes');
   enterMap(undefined);
+});
+
+test('expensive long walls paint directly until baked and retire the bitmap with their map', () => {
+  const { ctx, calls } = recorder();
+  const old = { Worker: globalThis.Worker, OffscreenCanvas: globalThis.OffscreenCanvas };
+  const jobs: WallJob[] = [];
+  let active: Baker | undefined;
+  class Baker {
+    onmessage?: (e: { data: WallResult }) => void;
+    constructor() { active = this; }
+    postMessage(job: WallJob) { jobs.push(job); }
+    terminate() {}
+  }
+  Object.assign(globalThis, { Worker: Baker, OffscreenCanvas: class {} });
+  try {
+    enterMap('park');
+    const hedge: Solid = { kind: 'hedge', x: 0, y: 0, w: 6000, h: 50 };
+    drawSolids(ctx, [hedge]);
+    drawSolids(ctx, [hedge]);
+    assert.equal(jobs.length, 1, 'no duplicate requests');
+    assert.ok(calls.some((c) => c.name === 'fill'), 'direct fallback');
+    const { key, w: width, h: height } = jobs[0]!;
+    let closed = 0;
+    const image = { width, height, close() { closed++; } } as ImageBitmap;
+    active!.onmessage!({ data: { key, image } });
+    calls.length = 0;
+    drawSolids(ctx, [hedge]);
+    assert.deepEqual(calls.filter((c) => c.name === 'drawImage').map((c) => c.args[0]), [image]);
+    enterMap('plaza');
+    assert.equal(closed, 1);
+    active!.onmessage!({ data: { key, image } });
+    assert.equal(closed, 2, 'a late response is released immediately');
+  } finally {
+    enterMap(undefined);
+    Object.assign(globalThis, old);
+  }
 });
 
 test('the ground layer paints and traces the map once per layout and re-blurs only when the squad builds or loses something', () => {
