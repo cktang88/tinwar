@@ -114,7 +114,7 @@ let rendererName: string | undefined;
 export const fxRenderer = (): string | undefined => rendererName;
 let plan = { lightMul: 1, shadowMul: 1, bloom: 1, grain: 1 };
 let tierIx = 0;
-let captured: { view: ViewRect; occluders: readonly Occluder[] } | null = null;
+let captured: { baseW: number; baseH: number; view: ViewRect; occluders: readonly Occluder[] } | null = null;
 let lastLit = 0;
 const governor = lightGovernor();
 // A hidden tab, and the moments after it returns, say nothing about the GPU: the governor waits them out.
@@ -356,7 +356,7 @@ export function captureBase(source: HTMLCanvasElement, view: ViewRect, occluders
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D, baseTex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
-  captured = { view, occluders };
+  captured = { baseW: source.width, baseH: source.height, view, occluders };
   return true;
 }
 
@@ -381,7 +381,7 @@ export function processFrame(source: HTMLCanvasElement, c: Context, now: number,
   // frame, since iOS Safari's vh outgrows the visible area while its toolbar shows and would stretch the world under the HUD.
   fitCanvas(canvas, layerBox(source, cssW, cssH));
   if (!shown) { canvas.hidden = false; shown = true; }
-  resizeTargets(w, h);
+  resizeTargets(captured?.baseW ?? w, captured?.baseH ?? h);
   const grade: Grade = gradeFor(c);
   g.activeTexture(g.TEXTURE0);
   g.bindTexture(g.TEXTURE_2D, srcTex);
@@ -394,7 +394,7 @@ export function processFrame(source: HTMLCanvasElement, c: Context, now: number,
     try {
       const tier = TIERS[tierIx]!;
       const lights = selectLights(resolveLights(now), cap.view, Math.max(1, Math.round(tier.lights * plan.lightMul)), Math.round(tier.shadowLights * plan.shadowMul)).map((l) => ({ ...l, ...pushOut(l.x, l.y, cap.occluders) }));
-      sceneTex = lightGL.render({ w, h, view: cap.view, occluders: cap.occluders, lights, ambient: ambientFor(c.night, c.storm, currentMood()), tier, shocks: liveShocks(now), now }, baseTex, srcTex);
+      sceneTex = lightGL.render({ w, h, ...cap, lights, ambient: ambientFor(c.night, c.storm, currentMood()), tier, shocks: liveShocks(now), now }, baseTex, srcTex);
       if (sceneTex) scene = sceneTex;
       // Frame pacing is the honest GPU meter, but only a sustained stretch of slow frames counts (lightGovernor): step down a tier, then give the lights up.
       const t = performance.now();
@@ -414,18 +414,19 @@ export function processFrame(source: HTMLCanvasElement, c: Context, now: number,
   g.uniform2f(progs.bright.u.texel, 1 / w, 1 / h);
   g.uniform1f(progs.bright.u.thr, grade.bloomThreshold);
   pass(g, progs.bright, h0, h0.w, h0.h, [scene], ['src']);
+  // Bloom follows the base's pixel budget, but keep its blur radius in display pixels.
   g.useProgram(progs.blur.p);
-  g.uniform2f(progs.blur.u.dir, 1 / h0.w, 0);
+  g.uniform2f(progs.blur.u.dir, 1 / Math.max(2, w >> 1), 0);
   pass(g, progs.blur, h1, h1.w, h1.h, [h0.tex], ['src']);
-  g.uniform2f(progs.blur.u.dir, 0, 1 / h0.h);
+  g.uniform2f(progs.blur.u.dir, 0, 1 / Math.max(2, h >> 1));
   pass(g, progs.blur, h0, h0.w, h0.h, [h1.tex], ['src']);
   g.useProgram(progs.down.p);
   g.uniform2f(progs.down.u.texel, 1 / h0.w, 1 / h0.h);
   pass(g, progs.down, q0, q0.w, q0.h, [h0.tex], ['src']);
   g.useProgram(progs.blur.p);
-  g.uniform2f(progs.blur.u.dir, 1 / q0.w, 0);
+  g.uniform2f(progs.blur.u.dir, 1 / Math.max(2, w >> 2), 0);
   pass(g, progs.blur, q1, q1.w, q1.h, [q0.tex], ['src']);
-  g.uniform2f(progs.blur.u.dir, 0, 1 / q0.h);
+  g.uniform2f(progs.blur.u.dir, 0, 1 / Math.max(2, h >> 2));
   pass(g, progs.blur, q0, q0.w, q0.h, [q1.tex], ['src']);
 
   const p = progs.comp, u = p.u;

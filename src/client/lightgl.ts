@@ -11,6 +11,9 @@ export type LightFrame = {
   /** Canvas size in device px. */
   w: number;
   h: number;
+  /** The scenery may be smaller on a slow device. Only the final composite needs the full overlay resolution. */
+  baseW?: number;
+  baseH?: number;
   view: ViewRect;
   occluders: readonly Occluder[];
   /** Already culled and capped, strongest first. */
@@ -76,24 +79,24 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
   g.bindBuffer(g.ARRAY_BUFFER, tri);
   g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), g.STATIC_DRAW);
   const rects = g.createBuffer()!;
-  let sized = '';
   let maskT: Target, surfaceT: Target, lightT: Target, shaftT: Target, beamT: Target, sceneT: Target;
   let last = { lights: 0, shadowed: 0, rects: 0, w: 0, h: 0 };
   const sk = new Float32Array(16), sp = new Float32Array(16);
 
-  const free = () => { for (const t of [maskT, surfaceT, lightT, shaftT, beamT, sceneT]) { g.deleteTexture(t.tex); g.deleteFramebuffer(t.fbo); } };
-  const resize = (w: number, h: number) => {
-    const key = `${w}x${h}`;
-    if (key === sized) return;
-    if (sized) free();
-    sized = key;
-    const hw = Math.max(8, w >> 1), hh = Math.max(8, h >> 1);
+  const release = (t: Target) => { g.deleteTexture(t.tex); g.deleteFramebuffer(t.fbo); };
+  const resize = ({ w, h, baseW = w, baseH = h }: LightFrame) => {
+    if (!sceneT || sceneT.w !== w || sceneT.h !== h) {
+      if (sceneT) release(sceneT);
+      sceneT = makeTarget(g, w, h);
+    }
+    const hw = Math.max(8, baseW >> 1), hh = Math.max(8, baseH >> 1);
+    if (maskT && maskT.w === hw && maskT.h === hh) return;
+    if (maskT) for (const t of [maskT, surfaceT, lightT, shaftT, beamT]) release(t);
     maskT = makeTarget(g, hw, hh);
     surfaceT = makeTarget(g, hw, hh);
     lightT = makeTarget(g, hw, hh);
-    shaftT = makeTarget(g, Math.max(4, w >> 2), Math.max(4, h >> 2));
-    beamT = makeTarget(g, Math.max(4, w >> 2), Math.max(4, h >> 2));
-    sceneT = makeTarget(g, w, h);
+    shaftT = makeTarget(g, hw >> 1, hh >> 1);
+    beamT = makeTarget(g, hw >> 1, hh >> 1);
   };
   const bindTri = () => { g.bindBuffer(g.ARRAY_BUFFER, tri); g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0); };
   const into = (t: Target) => { g.bindFramebuffer(g.FRAMEBUFFER, t.fbo); g.viewport(0, 0, t.w, t.h); };
@@ -102,7 +105,7 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
   return {
     stats: () => last,
     render(f, base, over) {
-      resize(f.w, f.h);
+      resize(f);
       bindTri();
       const { view } = f;
       const vw = view.x1 - view.x0, vh = view.y1 - view.y0;
@@ -205,7 +208,8 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
         into(surfaceT);
         g.useProgram(surface.p);
         tex(0, maskT.tex, surface.u.mask);
-        g.uniform2f(surface.u.ltexel, 1 / hw, 1 / hh);
+        // Contact shadows keep their width on screen when Auto changes the mask resolution.
+        g.uniform2f(surface.u.ltexel, 1 / Math.max(8, f.w >> 1), 1 / Math.max(8, f.h >> 1));
         g.uniform4f(surface.u.vw, view.x0, view.y0, vw, vh);
         g.uniform4f(surface.u.fogp, fog?.scale ?? 500, fog?.drift[0] ?? 0, fog?.drift[1] ?? 0, 0);
         g.uniform3f(surface.u.activeFx, ao, wet, fog?.density ?? 0);
