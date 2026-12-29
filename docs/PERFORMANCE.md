@@ -33,18 +33,16 @@ npm ci
 npm run build
 git worktree add --detach ../tinwar-before ebc3504
 (cd ../tinwar-before && npm ci && npm run build)
-for build in before after after before; do
-  root=.
-  if [ "$build" = before ]; then root=../tinwar-before; fi
-  CLIENT_ROOT="$root" OUT="/tmp/$build-$(date +%s)" node scripts/bench-render.ts causeway 120 1920 1080
-done
+COMPARE_ROOT=../tinwar-before OUT=/tmp/tinwar node scripts/bench-render.ts all 120 1920 1080
 ```
 
-- The harness generates the same 18-bot TDM clip in Node for each invocation. The default seed is 731. Set `SEED` to try another fight. Each animation frame advances one simulation tick. The camera, events and actor positions follow the clip regardless of how long frames take.
-- `CLIENT_ROOT` selects the renderer and built workers. Run the same harness for both builds. A fresh browser profile starts with Auto, at device pixel ratio 1. `SOFTWARE=1` explicitly disables GPU acceleration in this harness.
-- 48 frames warm the renderer. The next 120 intervals between animation callbacks are the sample. `OUT` saves raw intervals in milliseconds and a screenshot taken after timing. Inspect the final scale and FX mode alongside FPS. Display refresh can cap both builds.
-- Average FPS is 1000 divided by mean frame time. For **slowest 10% FPS**, sort intervals longest first, keep the first `ceil(N / 10)` and apply the same calculation. A 200 ms hitch counts in full. To combine equal-length runs, pool intervals before calculating both numbers.
-- The clip exercises the browser world renderer. It excludes networking, server timing, live prediction, the HUD and user input. The first ground bake is outside the sample. Verify those separately using a live server.
+- Choose `rotation` for the 13 TDM maps, `all` for all 15 playable maps, or a comma-separated list such as `quarry,park,plaza`. A single map works too. The development fixture `geo-test` is available by name. With no arguments the script runs a 180-frame Causeway sample.
+- Each TDM map uses an 18-bot fight. Range uses a pistol against the target stands. Outpost uses the first night of a four-bot siege and follows one squadmate with a view of the horde. Node generates each clip once and sends the same serialized snapshots to both builds. The default seed is 731. Set `SEED` to try another fight.
+- `CLIENT_ROOT` selects the renderer and built workers, defaulting to the current project. `COMPARE_ROOT` adds the baseline. Each trial gets a fresh browser profile with Auto graphics and device pixel ratio 1. `SOFTWARE=1` explicitly disables GPU acceleration in the browser.
+- With a comparison the harness runs each build twice, reversing the order on the second pair and alternating the starting build by map. With a single checkout it runs once. Override either count with `REPEATS`.
+- Each animation callback advances one simulation tick. After 48 warm-up frames the script measures the next 120 callback intervals in this example. `OUT` is a file prefix for the raw intervals, synchronous drawing times and a screenshot taken after timing. Use `SHOTS=0` to skip screenshots. Check each trial's scenery scale, preset and FX mode alongside FPS. Display refresh can cap both builds.
+- Average FPS is 1000 divided by mean frame time. For **slowest 10% FPS**, sort intervals longest first, keep the first `ceil(N / 10)` and apply the same calculation. A 200 ms hitch counts in full. The map and overall summaries pool raw intervals before calculating both rates. Maps with longer frames contribute more elapsed time.
+- The clip exercises the browser world renderer. It excludes networking, server timing, live prediction, the HUD and user input. Background workers can finish at different points in the clip. Use the live check below for the whole game.
 
 ## Live play
 

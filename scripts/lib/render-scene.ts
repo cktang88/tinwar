@@ -2,6 +2,9 @@
 import { WORLD } from '../../src/shared/defs.ts';
 import type { AttractFrame, AttractWorld } from '../../src/client/attractsim.ts';
 import { seeded } from '../../src/client/grain.ts';
+import { addZombieCorpse } from '../../src/client/corpses.ts';
+import { startEffect } from '../../src/client/effects.ts';
+import { scheduleEffects } from '../../src/client/eventclock.ts';
 import { makeCamera } from '../../src/client/camera.ts';
 import { initPostfx, processFrame, fxRenderer, fxState } from '../../src/client/postfx.ts';
 import * as quality from '../../src/client/qualityrt.ts';
@@ -15,14 +18,15 @@ const ctx = canvas.getContext('2d')!;
 const w = canvas.width = innerWidth, h = canvas.height = innerHeight;
 initPostfx(document.querySelector<HTMLCanvasElement>('#fx')!);
 quality.initQuality({ resize() {}, toast() {} });
-const { world, clip, warmup }: { world: AttractWorld; clip: AttractFrame[]; warmup: number } = await (await fetch('/clip.json')).json();
+const { world, clip, warmup, myId }: { myId: number; world: AttractWorld; clip: AttractFrame[]; warmup: number } = await (await fetch('/clip.json')).json();
 // Particle variation and other cosmetic randomness should repeat along with the simulated actions.
 Math.random = seeded(12345);
-const stage = createStage({ walls: world.walls, worldSize: world.worldSize, mapId: world.map, myId: -1, lastShotAt: new Map(), chat: [], feed: [] } as unknown as Session, clip.map((f) => f.snap));
+const stage = createStage({ walls: world.walls, worldSize: world.worldSize, mapId: world.map, myId, lastShotAt: new Map(), chat: [], feed: [] } as unknown as Session, clip.map((f) => f.snap));
 const intervals: number[] = [];
+const drawMs: number[] = [];
 const scales: Record<string, number> = {};
 const { sceneScale = () => 1 } = { ...quality };
-let i = 0, previous = 0, scale = 1;
+let i = 0, previous = 0, scale = 1, bodyId = 0;
 function frame(t: number) {
   if (i > warmup) {
     intervals.push(t - previous);
@@ -31,15 +35,26 @@ function frame(t: number) {
     scales[key] = (scales[key] ?? 0) + 1;
   }
   if (i === clip.length) {
-    Object.assign(window, { renderResult: { intervals, scale, scales, renderer: fxRenderer(), preset: quality.effectivePreset(), fx: fxState().mode } });
+    Object.assign(window, { renderResult: { intervals, drawMs, scale, scales, renderer: fxRenderer(), preset: quality.effectivePreset(), fx: fxState().mode } });
     return;
   }
+  const start = performance.now();
   if (i) quality.frameTick(t - previous, t, true);
   previous = t;
   const { snap, focus } = clip[i++]!;
   const now = serverMs(snap);
   advanceStage(stage, now, now);
   const s = stage.shadow;
+  // The regular replay stage handles versus events. Include siege tracers and remains in the Outpost sample.
+  if (snap.run) {
+    for (const { fx } of scheduleEffects(snap, now)) {
+      if (fx.kind === 'tracer' || fx.kind === 'splat') startEffect(s, fx, now);
+      if (fx.kind !== 'splat') continue;
+      const killer = snap.players.find((p) => p.id === fx.by);
+      const blow = killer ? Math.atan2(fx.y - killer.y, fx.x - killer.x) : null;
+      s.zombieCorpses.list = addZombieCorpse(s.zombieCorpses.list, { id: ++bodyId, x: fx.x, y: fx.y, kind: fx.zombie, born: now, blow });
+    }
+  }
   const view = replayView(snap, now, s.myId, focus);
   s.lastSelf = focus;
   s.snaps = { serverClockOffset: view.clockOffset, snaps: [snap] };
@@ -50,6 +65,7 @@ function frame(t: number) {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, w, h);
   }
+  if (i > warmup) drawMs.push(performance.now() - start);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);

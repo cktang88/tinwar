@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rm } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +20,8 @@ const freePort = () => new Promise<number>((r) => { const s = createServer().lis
 
 export async function openPage(opts: {
   profile: string;
+  /** A rotation benchmark can open dozens of fresh profiles in one process. */
+  discardProfile?: boolean;
   debugPort?: number;
   args?: readonly string[];
   viewport?: { width: number; height: number };
@@ -28,10 +30,16 @@ export async function openPage(opts: {
   onClose?: () => void;
 }): Promise<Page> {
   const port = opts.debugPort ?? await freePort();
+  const profile = mkdtempSync(join(tmpdir(), opts.profile));
   const chrome = killOnExit(spawn(process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
-    '--headless=new', '--mute-audio', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), opts.profile))}`,
+    '--headless=new', '--mute-audio', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`,
     '--no-first-run', '--no-default-browser-check', '--hide-scrollbars', ...(opts.args ?? []), 'about:blank',
   ], { stdio: 'ignore' }));
+  if (opts.discardProfile) chrome.once('close', () => {
+    rm(profile, { recursive: true, force: true, maxRetries: 3 }, (err) => {
+      if (err) console.warn('Could not release temporary Chrome profile', profile, err.message);
+    });
+  });
   let target = '';
   for (let i = 0; i < 50 && !target; i++) {
     try {
