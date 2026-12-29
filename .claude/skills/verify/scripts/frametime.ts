@@ -62,7 +62,7 @@ const KEYS: Dir[] = ['right', 'down', 'left', 'up'];
 const aimAt = (x: number, y: number) => cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
 const mouseDown = (x: number, y: number) => cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
 
-async function fightFor(ms: number) {
+async function fightFor(ms: number, measureRaster = false) {
   const end = Date.now() + ms;
   let step = 0;
   while (Date.now() < end) {
@@ -81,38 +81,46 @@ async function fightFor(ms: number) {
     await dirKey(page, 'keyDown', k);
     await sleep(400);
     await dirKey(page, 'keyUp', k);
-    if (SOFTWARE && sampling && step % BENCH_EVERY_STEPS === 0 && me()?.alive) rastered.push(...(await js(`skirmishDev.benchFrames(${BENCH_FRAMES})`)).slice(1));
+    if (measureRaster && step % BENCH_EVERY_STEPS === 0 && me()?.alive) rastered.push(...(await js(`skirmishDev.benchFrames(${BENCH_FRAMES})`)).slice(1));
   }
 }
 
 await fightFor(WARMUP_MS);
 await js(`skirmishDev.takeFrameCosts()`);
 const bakesBefore: number = await js(`skirmishDev.shadowBakes()`);
-await js(`window.__raf = []; (function tick(t) { window.__raf.push(t); requestAnimationFrame(tick); })(performance.now())`);
+// Only compare browser frame timestamps with one another. A synthetic performance.now() first sample
+// can be newer than the next rAF timestamp. Readbacks are deliberately in a separate phase below.
+await js(`window.__raf = []; requestAnimationFrame(function tick(t) { window.__raf.push(t); requestAnimationFrame(tick); })`);
 if (PROFILE) { await cdp('Profiler.enable'); await cdp('Profiler.setSamplingInterval', { interval: 200 }); await cdp('Profiler.start'); }
 sampling = true;
 await fightFor(SECONDS * 1000);
 sampling = false;
 const profile = PROFILE ? (await cdp('Profiler.stop')).profile : null;
-const costs: number[] = await js(`skirmishDev.takeFrameCosts()`);
-const bakes = (await js(`skirmishDev.shadowBakes()`)) - bakesBefore;
-const stamps: number[] = await js(`window.__raf`);
+const [costs, bakesAfter, stamps, graphics]: [number[], number, number[], { setting: string; preset: string; fx: { mode: string }; renderer: string | null }] =
+  await js(`[skirmishDev.takeFrameCosts(), skirmishDev.shadowBakes(), window.__raf, skirmishDev.pause.quality()]`);
+const bakes = bakesAfter - bakesBefore;
+const scene = (full as Snapshot | null)?.match.map;
 const { data } = await cdp('Page.captureScreenshot', { format: 'png' });
 writeFileSync(join(EV, 'frametime-view.png'), Buffer.from(data, 'base64'));
+if (SOFTWARE) await fightFor(SECONDS * 1000, true);
 close();
 
 const stats = (xs: number[]) => {
   const s = [...xs].sort((a, b) => a - b);
   const at = (q: number) => s[Math.min(s.length - 1, Math.floor(q * s.length))] ?? NaN;
-  return { n: s.length, avg: s.reduce((a, b) => a + b, 0) / s.length, p50: at(0.5), p95: at(0.95), p99: at(0.99), max: s.at(-1) ?? NaN };
+  const slow = s.slice(-Math.ceil(s.length * 0.1));
+  return { n: s.length, slowMs: slow.reduce((a, b) => a + b, 0) / slow.length, avg: s.reduce((a, b) => a + b, 0) / s.length, p50: at(0.5), p95: at(0.95), p99: at(0.99), max: s.at(-1) ?? NaN };
 };
 const fmt = (o: ReturnType<typeof stats>) => `n=${o.n} avg=${o.avg.toFixed(2)} p50=${o.p50.toFixed(2)} p95=${o.p95.toFixed(2)} p99=${o.p99.toFixed(2)} max=${o.max.toFixed(2)}ms`;
 const intervals = stamps.slice(1).map((t, i) => t - stamps[i]!);
 log(`frametime ${VIEW.w}x${VIEW.h}${DPR !== 1 ? ` at DPR ${DPR}` : ''} ${SECONDS}s${SOFTWARE ? ' software-canvas' : ''} at ${new Date().toISOString()}`);
+log(`scene: ${scene} | ${graphics?.setting} → ${graphics?.preset}, FX ${graphics?.fx?.mode}, ${graphics?.renderer ?? 'no GL'}`);
 log(`busy: avg ${(busy.players / busy.snaps).toFixed(1)} players, ${(busy.bullets / busy.snaps).toFixed(1)} bullets${SQUAD ? ` and ${(busy.zombies / busy.snaps).toFixed(1)} zombies` : ''} in view per snapshot`);
 log(`frame cost  ${fmt(stats(costs))}`);
 if (SOFTWARE) log(`rastered frame cost  ${fmt(stats(rastered))}`);
-log(`raf interval ${fmt(stats(intervals))}`);
+const raf = stats(intervals);
+log(`raf interval ${fmt(raf)}`);
+log(`FPS ${(1000 / raf.avg).toFixed(2)} average | ${(1000 / raf.slowMs).toFixed(2)} slowest 10% (${raf.slowMs.toFixed(2)} ms mean)`);
 log(`ground layer bakes while sampling: ${bakes} over ${costs.length} frames`);
 if (profile) {
   writeFileSync(PROFILE!, JSON.stringify(profile));
@@ -129,10 +137,12 @@ if (profile) {
     if (gc) { gcMs += dt; if (!inGc) gcRuns++; }
     inGc = gc;
   });
+  const duration = total / 1000;
   const busyMs = total - (self.get('(idle) :0') ?? 0) - (self.get('(program) :0') ?? 0);
-  log(`profile: ${(busyMs / SECONDS).toFixed(0)} ms of main-thread JS per second; GC ${gcMs.toFixed(0)} ms in ${gcRuns} pauses (${(gcRuns / SECONDS).toFixed(1)}/s); top self time:`);
-  for (const [k, ms] of [...self].filter(([k]) => !k.startsWith('(idle)')).sort((a, b) => b[1] - a[1]).slice(0, 25)) log(`  ${(ms / SECONDS).toFixed(2).padStart(6)} ms/s  ${k}`);
+  log(`profile: ${(busyMs / duration).toFixed(0)} ms of main-thread JS per second; GC ${gcMs.toFixed(0)} ms in ${gcRuns} pauses (${(gcRuns / duration).toFixed(1)}/s); top self time:`);
+  for (const [k, ms] of [...self].filter(([k]) => !k.startsWith('(idle)')).sort((a, b) => b[1] - a[1]).slice(0, 25)) log(`  ${(ms / duration).toFixed(2).padStart(6)} ms/s  ${k}`);
 }
 for (const e of exceptions) log(`exception: ${e}`);
-log(exceptions.length || !costs.length ? 'RESULT FAIL' : 'RESULT PASS');
-process.exit(exceptions.length || !costs.length ? 1 : 0);
+const failed = exceptions.length || !busy.snaps || !costs.length || intervals.length < 10 || (SOFTWARE && !rastered.length);
+log(failed ? 'RESULT FAIL' : 'RESULT PASS');
+process.exit(failed ? 1 : 0);
