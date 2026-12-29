@@ -3,7 +3,7 @@ import { WORLD } from '../../src/shared/defs.ts';
 import type { AttractFrame, AttractWorld } from '../../src/client/attractsim.ts';
 import { seeded } from '../../src/client/grain.ts';
 import { makeCamera } from '../../src/client/camera.ts';
-import { initPostfx, processFrame, fxState } from '../../src/client/postfx.ts';
+import { initPostfx, processFrame, fxRenderer, fxState } from '../../src/client/postfx.ts';
 import * as quality from '../../src/client/qualityrt.ts';
 import { advanceStage, createStage, replayView } from '../../src/client/replaystage.ts';
 import { serverMs } from '../../src/client/replaybuf.ts';
@@ -20,12 +20,18 @@ const { world, clip, warmup }: { world: AttractWorld; clip: AttractFrame[]; warm
 Math.random = seeded(12345);
 const stage = createStage({ walls: world.walls, worldSize: world.worldSize, mapId: world.map, myId: -1, lastShotAt: new Map(), chat: [], feed: [] } as unknown as Session, clip.map((f) => f.snap));
 const intervals: number[] = [];
+const scales: Record<string, number> = {};
 const { sceneScale = () => 1 } = { ...quality };
 let i = 0, previous = 0, scale = 1;
 function frame(t: number) {
-  if (i > warmup) intervals.push(t - previous);
+  if (i > warmup) {
+    intervals.push(t - previous);
+    // Attribute this interval to the frame just painted, before Auto sees the sample.
+    const key = scale.toFixed(3);
+    scales[key] = (scales[key] ?? 0) + 1;
+  }
   if (i === clip.length) {
-    Object.assign(window, { renderResult: { intervals, scale, preset: quality.effectivePreset(), fx: fxState().mode } });
+    Object.assign(window, { renderResult: { intervals, scale, scales, renderer: fxRenderer(), preset: quality.effectivePreset(), fx: fxState().mode } });
     return;
   }
   if (i) quality.frameTick(t - previous, t, true);

@@ -58,9 +58,10 @@ try {
   if (dt.length !== frames) throw Error('Incomplete run');
   const fps = (a: number[]) => (1000 * a.length / a.reduce((sum, x) => sum + x, 0)).toFixed(2);
   console.log(`${map}, seed ${seed}, ${width}×${height}, ${frames} frames, ${result.preset}, FX ${result.fx}, environment ${result.scale}x`);
+  console.log(`Frames by scale ${JSON.stringify(result.scales)} | ${result.renderer ?? 'no GL'}`);
   console.log(`FPS ${fps(dt)} average | ${fps([...dt].sort((a,b) => b-a).slice(0, Math.ceil(dt.length / 10)))} slowest 10%`);
   if (process.env.OUT) {
-    writeFileSync(process.env.OUT + '.json', JSON.stringify(result));
+    writeFileSync(process.env.OUT + '.json', JSON.stringify({ map, width, height, seed, warmup, ...result }));
     const shot = await page.cdp('Page.captureScreenshot', { format: 'png' });
     writeFileSync(process.env.OUT + '.png', Buffer.from(shot.data, 'base64'));
   }
