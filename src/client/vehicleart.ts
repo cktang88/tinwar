@@ -7,7 +7,7 @@
 import { bake, bakeRaw, PX_PER_M, TILT, toCanvas, type Baked, type Model, type Spinner } from './vehiclemesh.ts';
 import { kitFingerprint, modelOf, VEHICLE_KINDS, type VehicleKind } from './vehiclemodels.ts';
 import { cachedSprite, storeSprite } from './vehiclecache.ts';
-import type { BakeJob } from './vehicleworker.ts';
+import type { BakeJob, BakeResult } from './vehicleworker.ts';
 import type { MapPoly } from '../shared/geom.ts';
 import { claimShadows } from './vehicleshadow.ts';
 import { knobs } from './quality.ts';
@@ -39,7 +39,7 @@ function resFor(m: Model, scale: number, lod: number): number {
 
 /* -- the bake queue: a worker when the page has one, the main thread otherwise ------------------------------------------ */
 
-type Slot = { full?: Baked; preview?: Baked; asked: boolean; seen: number };
+type Slot = { full?: Baked; preview?: Baked; asked: boolean; seen: number; deferred?: Job };
 const sprites = new Map<string, Slot>();
 type Job = BakeJob & { key: string; preview: boolean; store: string };
 const queue: Job[] = [];
@@ -48,32 +48,76 @@ type Lane = { w: Worker; busy: boolean };
 let lanes: Lane[] | null | undefined;
 let nextId = 1;
 
-/** Up to three bake workers (one fewer than the cores), or none: then the page bakes on its own thread. */
+/** Software rasterization also needs the CPU. Leave it room on Low, especially when a fleet arrives at once. */
 function lanesOf(): Lane[] | null {
   if (lanes !== undefined) return lanes;
+  const pool: Lane[] = [];
   try {
-    const n = Math.max(1, Math.min(3, ((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2) - 1));
-    lanes = Array.from({ length: n }, () => {
+    const cores = (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2;
+    const n = knobs().vehicleRes < 1 ? 1 : Math.max(1, Math.min(3, cores - 1));
+    for (let i = 0; i < n; i++) {
       const lane: Lane = { w: new Worker(new URL('./vehicles.js', import.meta.url), { type: 'module' }), busy: false };
-      lane.w.onmessage = (e: MessageEvent<{ id: number; w: number; h: number; ox: number; oy: number; res: number; ms: number; px: Uint8ClampedArray; error?: string }>) => {
+      pool.push(lane);
+      lane.w.onmessage = (e: MessageEvent<BakeResult>) => {
         const d = e.data, job = inflight.get(d.id);
         inflight.delete(d.id);
         lane.busy = false;
-        if (job) settle(job, d.error ? bake(modelOf(job.kind, job.livery, job.variant, job.number), job) : toCanvas(d));
+        if (!job) { if ('bitmap' in d) d.bitmap.close(); return; }
+        if ('error' in d) fallback(job);
+        else if ('bitmap' in d) settle(job, { canvas: d.bitmap, ox: d.ox, oy: d.oy, res: d.res, ms: d.ms }, d.blob);
+        else settle(job, toCanvas(d));
         pump();
       };
-      lane.w.onerror = () => { lanes = null; for (const j of inflight.values()) queue.unshift(j); inflight.clear(); pump(); };
-      return lane;
-    });
-  } catch { lanes = null; }
+      lane.w.onerror = stopWorkers;
+      lane.w.onmessageerror = stopWorkers;
+    }
+    lanes = pool;
+  } catch {
+    for (const lane of pool) lane.w.terminate();
+    lanes = null;
+  }
   return lanes;
 }
 
-function settle(job: Job, b: Baked) {
+function stopWorkers() {
+  if (!lanes) return;
+  for (const lane of lanes) lane.w.terminate();
+  lanes = null;
+  for (const job of inflight.values()) fallback(job);
+  inflight.clear();
+  pump();
+}
+
+// A failed worker must not make the page rasterize an entire fleet in a single task.
+// Preview jobs cost nothing to abandon because the full job follows on first use.
+const pending: Job[] = [];
+function fallback(job: Job) {
+  if (job.preview) return;
+  pending.push(job);
+  if (pending.length === 1) scheduleBake();
+}
+function scheduleBake() {
+  const work = () => {
+    const j = pending.shift()!;
+    try {
+      if (!sprites.get(j.key)?.full) settle(j, bake(modelOf(j.kind, j.livery, j.variant, j.number), j));
+    } finally {
+      if (pending.length) scheduleBake();
+    }
+  };
+  if (typeof requestIdleCallback === 'function') requestIdleCallback(work, { timeout: 150 });
+  else setTimeout(work, 16);
+}
+
+function settle(job: Job, b: Baked, encoded?: Blob) {
   const slot = sprites.get(job.key);
-  if (!slot) return;
+  if (!slot || slot.full) { if ('close' in b.canvas) b.canvas.close(); return; }
   if (job.preview) slot.preview = b;
-  else { slot.full = b; storeSprite(job.store, fingerprint(), b); }
+  else {
+    slot.preview = undefined;
+    slot.full = b;
+    storeSprite(job.store, fingerprint(), b, encoded);
+  }
 }
 const fingerprint = () => kitFingerprint(bakeRaw.toString());
 
@@ -82,12 +126,20 @@ function pump() {
   while (queue.length) {
     const lane = ls?.find((l) => !l.busy);
     if (ls && !lane) return;
-    // Previews first, so every vehicle shows up soon; then the full bakes, the one most recently on screen first.
-    let i = queue.findIndex((j) => j.preview);
-    if (i < 0) { i = 0; for (let k = 1; k < queue.length; k++) if ((sprites.get(queue[k]!.key)?.seen ?? 0) > (sprites.get(queue[i]!.key)?.seen ?? 0)) i = k; }
+    // Visible previews first, then the recently seen vehicles. Speculative previews come last.
+    let i = 0, best = -Infinity;
+    for (let k = 0; k < queue.length; k++) {
+      const j = queue[k]!, seen = sprites.get(j.key)!.seen;
+      const priority = seen < 0 ? -1 : j.preview ? Infinity : seen;
+      if (priority > best) { i = k; best = priority; }
+    }
     const job = queue.splice(i, 1)[0]!;
-    if (lane) { lane.busy = true; inflight.set(job.id, job); lane.w.postMessage(job satisfies BakeJob); continue; }
-    settle(job, toCanvas(bakeRaw(modelOf(job.kind, job.livery, job.variant, job.number), job)));
+    if (sprites.get(job.key)?.full) continue;
+    if (!lane) { fallback(job); continue; }
+    lane.busy = true;
+    inflight.set(job.id, job);
+    try { lane.w.postMessage({ ...job, bitmap: true }); }
+    catch { stopWorkers(); return; }
   }
 }
 
@@ -97,17 +149,29 @@ const keyOf = (kind: VehicleKind, o: VehicleOpts) => {
 };
 
 /** Asks for a vehicle's sprite (several can be asked for at once, before they are seen). */
-export function prewarmVehicle(kind: VehicleKind, o: VehicleOpts): void { void vehicleSprite(kind, o); }
+export function prewarmVehicle(kind: VehicleKind, o: VehicleOpts): void { requestSprite(kind, o, false, true); }
 
 /** The vehicle's sprite if it is baked (or its quick preview while the full bake runs); null until the first arrives. */
 export function vehicleSprite(kind: VehicleKind, o: VehicleOpts, sync = false): Baked | null {
+  return requestSprite(kind, o, sync, false);
+}
+
+function requestSprite(kind: VehicleKind, o: VehicleOpts, sync: boolean, warm: boolean): Baked | null {
   const { q, key } = keyOf(kind, o);
   let slot = sprites.get(key);
-  if (!slot) sprites.set(key, (slot = { asked: false, seen: 0 }));
-  if (sync && !slot.full) {
+  if (!slot) sprites.set(key, (slot = { asked: false, seen: -1 }));
+  if (slot.full) return slot.full;
+  if (!warm) slot.seen = performance.now();
+  if (sync) {
     const m = modelOf(kind, o.livery, o.variant, num(o));
     slot.full = bake(m, { rot: (q * Math.PI) / 180, scale: o.scale ?? 1, res: resFor(m, o.scale ?? 1, o.lod ?? 1) });
+    slot.deferred = undefined;
+    slot.preview = undefined;
     slot.asked = true;
+  } else if (!warm && slot.deferred) {
+    queue.push(slot.deferred);
+    slot.deferred = undefined;
+    pump();
   }
   if (!slot.asked) {
     slot.asked = true;
@@ -121,7 +185,11 @@ export function vehicleSprite(kind: VehicleKind, o: VehicleOpts, sync = false): 
       if (hit) { s.full ??= hit; return; }
       if (s.full) return;
       if (lanesOf()) queue.push({ ...base, id: nextId++, res: Math.min(res, 0.4), ss: 1, preview: true });
-      queue.push({ ...base, id: nextId++, res, ss: 2, preview: false });
+      // Airbase prewarms the entire fleet. An unseen aircraft only needs its quick preview,
+      // and on a browser without workers it must never stall the page for a speculative bake.
+      const full = { ...base, id: nextId++, res, ss: 2, preview: false };
+      if (s.seen < 0) s.deferred = full;
+      else queue.push(full);
       pump();
     });
   }
@@ -139,8 +207,6 @@ function vehiclePoint(m: Model, o: VehicleOpts, p: readonly [number, number, num
 export function drawVehicle(ctx: CanvasRenderingContext2D, kind: VehicleKind, o: VehicleOpts): boolean {
   const b = vehicleSprite(kind, o);
   if (b && o.polys) claimShadows(o.polys);
-  const slot = sprites.get(keyOf(kind, o).key);
-  if (slot) slot.seen = performance.now();
   if (!b) return false;
   const c = b.canvas as CanvasImageSource & { width: number; height: number };
   ctx.drawImage(c, o.x + b.ox, o.y + b.oy, c.width / b.res, c.height / b.res);

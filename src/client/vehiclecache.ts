@@ -49,14 +49,14 @@ export async function cachedSprite(key: string, prefix: string): Promise<Baked |
 }
 
 /** Keeps a finished bake for next time (in the background; failures are ignored). */
-export function storeSprite(key: string, prefix: string, b: Baked): void {
+export function storeSprite(key: string, prefix: string, b: Baked, encoded?: Blob): void {
   void (async () => {
     try {
       const d = await open(prefix);
       if (!d) return;
       const c = b.canvas;
-      const blob = 'convertToBlob' in c ? await (c as OffscreenCanvas).convertToBlob({ type: 'image/png' })
-        : 'toBlob' in c ? await new Promise<Blob | null>((r) => (c as HTMLCanvasElement).toBlob(r, 'image/png')) : null;
+      const blob = encoded ?? ('convertToBlob' in c ? await (c as OffscreenCanvas).convertToBlob({ type: 'image/png' })
+        : 'toBlob' in c ? await new Promise<Blob | null>((r) => (c as HTMLCanvasElement).toBlob(r, 'image/png')) : null);
       if (!blob) return;
       d.transaction(STORE, 'readwrite').objectStore(STORE).put({ blob, ox: b.ox, oy: b.oy, res: b.res } satisfies Entry, key);
     } catch { /* storage full or blocked: bake again next visit */ }

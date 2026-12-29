@@ -16,10 +16,13 @@ shade 30% toward black, the darker front face), a 2.2 px ink outline round the s
 one specular glint on glass, domes and lamps, and a crisp contact shadow. Paint (stripes, windows, panel lines, rust, vines,
 scorch, snow) is procedural per surface point; text and roundels are decals projected from above or from the side.
 
-The bake runs in a pool of web workers (up to 3), 2x supersampled; a quick low-res preview comes first so nothing is missing for
-long, and the vehicles on screen get their full bake first. The result is cached as one canvas per (kind, livery, variant,
-rotation to 0.5 degrees, scale, lod, number), so **a vehicle costs one `drawImage` per frame** plus a few ellipses for props
-and rotors. Finished bakes are also kept in IndexedDB (`vehiclecache.ts`) as PNGs keyed by the sprite (including its resolution,
+Low starts one bake worker to leave CPU time for drawing. Other presets start up to three. A quick preview comes first.
+The queue prioritizes vehicles in view and waits until a vehicle is requested for use before starting its full 2× supersampled
+bake. Where supported, the worker hands the page a ready-to-draw bitmap and the full bake's PNG. Older browsers transfer
+pixel buffers. Without workers the page schedules one full bake per idle callback and skips speculative work.
+
+The result is cached as one image per (kind, livery, variant, rotation to 0.5 degrees, scale, lod, number), so
+**a vehicle costs one `drawImage` per frame** plus a few ellipses for props and rotors. Finished bakes are also kept in IndexedDB (`vehiclecache.ts`) as PNGs keyed by the sprite (including its resolution,
 which carries the screen's density) and a fingerprint of the kit (the source of every model builder and of the renderer, plus
 `KIT_VERSION` in `vehiclemodels.ts`: bump it when you change only a shared helper inside a model file), so only the first visit
 pays for a bake. Blocked or full storage just means baking again.
