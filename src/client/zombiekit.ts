@@ -80,6 +80,8 @@ const canDraw = () => typeof document !== 'undefined';
 const BUDGET_MS = 5;
 let spent = 0;
 export const newSpriteFrame = () => { spent = 0; };
+/** Beyond the budget some parts may be borrowed or missing. Do not keep a composite made from them. */
+export const spriteBudgetLeft = () => spent <= BUDGET_MS;
 export const spriteCount = () => sprites.size;
 
 /** A cached sprite, or undefined; a new scale clears the cache. */
@@ -94,7 +96,7 @@ const turned = (key: number, d: number, mod: number) => (key - (key & 63)) + (((
 /** Paints a new sprite `half` px each way from its centre, in world units at scale `pxPerUnit`; null where there is no DOM or the frame's budget is spent and no neighbour exists. */
 function make(key: number, half: number, pxPerUnit: number, mod: number, paint: (g: CanvasRenderingContext2D) => void): HTMLCanvasElement | null {
   if (!canDraw()) return null;
-  if (spent > BUDGET_MS && mod > 0) {
+  if (!spriteBudgetLeft() && mod > 0) {
     for (let d = 1; d <= mod / 2; d++) for (const s of [1, -1]) { const near = sprites.get(turned(key, d * s, mod)); if (near) return near; }
     return null;
   }

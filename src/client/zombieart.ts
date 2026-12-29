@@ -596,6 +596,7 @@ export function debugPose(id: number, kind: ZombieKind, a: number, stride: numbe
 }
 
 const frac = (n: number) => n - Math.floor(n);
+export const TOPPLE_MS = 380;
 /**
  * A fallen zombie, for the corpse field: it topples along the blow that killed it (`age` ms since it fell), its head
  * popping off the shoulders and rolling to rest, arms flung, shoes splayed, the same torn toy kit as the living (a dead
@@ -605,7 +606,7 @@ export function drawZombieRemains(ctx: CanvasRenderingContext2D, kind: ZombieKin
   const r = ZOMBIES[kind].radius, b = BUILD[kind], v = variantOf(id);
   const rd = (k: number) => frac(Math.sin(id * 12.9898 + k * 78.233) * 43758.5453);
   const la = blow ?? rd(1) * TAU;
-  const f = 1 - (1 - Math.min(1, Math.max(0, age) / 380)) ** 3;
+  const f = 1 - (1 - Math.min(1, Math.max(0, age) / TOPPLE_MS)) ** 3;
   const c = Math.cos(la), s = Math.sin(la);
   const cx = x + c * r * 0.25 * f, cy = y + s * r * 0.25 * f - b.lift * r * (1 - f);
   const ink = Math.max(2, r * 0.09);

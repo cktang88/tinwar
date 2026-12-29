@@ -4,8 +4,9 @@ import { drawDroppedGun } from './gunart.ts';
 import { drawFallenSoldier } from './bodies.ts';
 import type { Cos } from '../shared/cosmetics.ts';
 import { cosLook } from './cosmeticlook.ts';
-import { drawZombieRemains } from './zombieart.ts';
-import { newSpriteFrame } from './zombiekit.ts';
+import { drawZombieRemains, TOPPLE_MS } from './zombieart.ts';
+import { newSpriteFrame, spriteBudgetLeft } from './zombiekit.ts';
+import { onMapChange } from './mapscope.ts';
 
 /**
  * A fallen player left where they died, on the map they died on, drawn as plainly dead until it fades.
@@ -71,6 +72,53 @@ const seeded = (c: Corpse, k: number) => {
 };
 
 const easeOut = (k: number) => 1 - (1 - Math.min(1, Math.max(0, k))) ** 3;
+
+/**
+ * Most of a corpse's life is motionless. Once it settles, stamp its ink with one blit until it starts to fade.
+ * During a fade each stroke needs its own alpha, so use the original paths. Cap both new work per frame (a
+ * camera cut can reveal a whole field) and pixels retained. Discard entries that went out of view.
+ */
+function settledLayer<T>(maxPixels: number, perFrame: number) {
+  const images = new Map<T, { canvas: HTMLCanvasElement; seen: number }>();
+  let pixels = 0, frame = 0, left = 0, px = 0;
+  function clear() { images.clear(); pixels = 0; }
+  onMapChange(clear);
+  return {
+    begin(scale: number) {
+      if (px !== scale) { clear(); px = scale; }
+      else for (const [key, entry] of images) {
+        if (entry.seen === frame) continue;
+        pixels -= entry.canvas.width ** 2;
+        images.delete(key);
+      }
+      frame++;
+      left = perFrame;
+    },
+    draw(ctx: CanvasRenderingContext2D, key: T, x: number, y: number, reach: number, paint: (g: CanvasRenderingContext2D) => void, ready?: () => boolean) {
+      let entry = images.get(key);
+      if (!entry) {
+        const half = Math.ceil(reach * px), area = (half * 2) ** 2;
+        if (left <= 0 || half <= 0 || area + pixels > maxPixels || typeof document === 'undefined' || (ready && !ready())) return paint(ctx);
+        left--;
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = half * 2;
+        const g = canvas.getContext('2d');
+        if (!g || g === ctx) return paint(ctx);
+        g.setTransform(px, 0, 0, px, half - x * px, half - y * px);
+        paint(g);
+        entry = { canvas, seen: frame };
+        if (!ready || ready()) { images.set(key, entry); pixels += area; }
+      }
+      entry.seen = frame;
+      const size = entry.canvas.width / px;
+      ctx.drawImage(entry.canvas, x - size / 2, y - size / 2, size, size);
+    },
+  };
+}
+
+const pools = settledLayer<Corpse>(2_000_000, 1);
+const soldiers = settledLayer<Corpse>(2_000_000, 1);
+const remains = settledLayer<ZombieCorpse>(4_000_000, 6);
 
 /** The way the body was thrown: along the blow, or a seeded bearing when the blow's direction is unknown. */
 const thrownAlong = (c: Corpse) => c.blow ?? seeded(c, 20) * Math.PI * 2;
@@ -174,13 +222,21 @@ function drawBody(ctx: CanvasRenderingContext2D, c: Corpse, at: { x: number; y: 
  * killing blow, its gun dropped at a random spot and angle; an explosive death is scorched, and flings the gun further.
  */
 export function drawCorpses(ctx: CanvasRenderingContext2D, corpses: readonly Corpse[], now: number, pxPerUnit = 1) {
+  pools.begin(pxPerUnit);
+  soldiers.begin(pxPerUnit);
   for (const c of corpses) {
     const age = now - c.born;
     const alpha = corpseAlpha(c, now);
     if (alpha <= 0 || age < 0) continue;
     const body = restingBody(c, age);
-    ctx.globalAlpha = alpha * 0.85;
-    drawPool(ctx, c, body, 0.35 + 0.65 * Math.min(1, age / CORPSE.poolMs));
+    if (age >= CORPSE.poolMs && alpha === 1) {
+      ctx.globalAlpha = 1;
+      // The farthest sprayed drop reaches (2.8 + 0.34) radii.
+      pools.draw(ctx, c, body.x, body.y, R * 3.2 + 2, (g) => { g.globalAlpha = 0.85; drawPool(g, c, body, 1); });
+    } else {
+      ctx.globalAlpha = alpha * 0.85;
+      drawPool(ctx, c, body, 0.35 + 0.65 * Math.min(1, age / CORPSE.poolMs));
+    }
   }
   // Every pool lies under every gun and body, so neighbouring corpses stack instead of one's blood covering another.
   for (const c of corpses) {
@@ -189,7 +245,10 @@ export function drawCorpses(ctx: CanvasRenderingContext2D, corpses: readonly Cor
     const body = restingBody(c, age);
     ctx.globalAlpha = alpha;
     drawGunAt(ctx, c, restingGun(c, body, age));
-    drawBody(ctx, c, body, Math.min(1, age / CORPSE.dropMs), pxPerUnit);
+    if (age >= CORPSE.dropMs && alpha === 1) {
+      // Room for a head centred 0.76 radii forward under even the tallest helmet.
+      soldiers.draw(ctx, c, body.x, body.y, R * 2.7 + 3, (g) => drawBody(g, c, body, 1, pxPerUnit));
+    } else drawBody(ctx, c, body, Math.min(1, age / CORPSE.dropMs), pxPerUnit);
   }
   ctx.globalAlpha = 1;
 }
@@ -232,7 +291,10 @@ const zSeeded = (c: ZombieCorpse, k: number) => {
  * batched passes per kind, since a night leaves hundreds.
  */
 export function drawZombieCorpses(ctx: CanvasRenderingContext2D, corpses: readonly ZombieCorpse[], alpha: number, now: number, pxPerUnit = 1) {
+  remains.begin(pxPerUnit);
   if (!corpses.length || alpha <= 0) return;
+  // One sprite budget for the whole field, including every fading body.
+  newSpriteFrame();
   // The steady dead go in one batch; the few fading out right now each get their own alpha.
   const fadeFrom = now - ZOMBIE_CORPSE.lifeMs;
   if (!corpses.some((c) => c.born < fadeFrom)) return drawCorpseBatch(ctx, corpses, alpha, now, pxPerUnit);
@@ -268,7 +330,13 @@ function drawCorpseBatch(ctx: CanvasRenderingContext2D, corpses: readonly Zombie
     ctx.fill();
   }
   // The dead themselves: each toppled along its killing blow in its own torn kit (zombieart.ts), oldest first so a pile layers.
-  newSpriteFrame();
-  for (const c of corpses) drawZombieRemains(ctx, c.kind, c.id, c.x, c.y, c.blow, now - c.born, pxPerUnit);
+  for (const c of corpses) {
+    const age = now - c.born;
+    if (age >= TOPPLE_MS && alpha === 1) {
+      // Body, outstretched arms and rolling head all settle within this distance.
+      remains.draw(ctx, c, c.x, c.y, ZOMBIES[c.kind].radius * 2.5 + 6,
+        (g) => drawZombieRemains(g, c.kind, c.id, c.x, c.y, c.blow, age, pxPerUnit), spriteBudgetLeft);
+    } else drawZombieRemains(ctx, c.kind, c.id, c.x, c.y, c.blow, age, pxPerUnit);
+  }
   ctx.globalAlpha = 1;
 }
