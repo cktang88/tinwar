@@ -55,3 +55,17 @@ test('a simultaneous highlight reel never resizes the vignette being reused by t
   drawVignette(game, 1921, 1081, 0.5, 0.4);
   assert.equal(blits[0], blits.at(-1));
 });
+
+test('Auto scales the plain light, glow and fog together while covering the full view', () => {
+  const game = recordingContext();
+  const blits: number[][] = [];
+  Object.assign(game, { drawImage: (image: HTMLCanvasElement, ...box: number[]) => blits.push([image.width, image.height, ...box]) });
+  const a = { x: 12, y: 34 }, b = { x: 1412, y: 821.5 };
+  const box = [a.x, a.y, 1400, 787.5];
+  for (const scale of [1, 0.5, 0.625, 1]) {
+    blits.length = 0;
+    assert.equal(drawNightFx(game, a, b, 1, 0, undefined, [lamp(512, 430)], scale), 1);
+    const layer = [Math.ceil(350 * scale), Math.ceil(196.875 * scale), ...box];
+    assert.deepEqual(blits, [layer, layer]);
+  }
+});

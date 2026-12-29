@@ -240,7 +240,7 @@ export function drawWorld(output: CanvasRenderingContext2D, f: Frame) {
   if (zombies.length) drawZombies(ctx, zombies, snap, flashes, now, dpr * cam.scale, visibleZombies);
   // With the shader pass on, the world so far is handed to it to be lit (shadows, lamps, night); the rest of the frame is its overlay.
   const lit = lightWorld(ctx, { snap, selfId: s.myId, selfAngle: f.selfAngle, tl, br, dark, now, airLanded: !!snap.airdrop && airClock !== null && airClock >= snap.airdrop.landAt, solids: shadows ? [...walls, ...standing, ...crates] : [], occluders: shadows && geo ? [...polyOccluders(geo.map, view), ...doorOccluders(leaves, view)] : undefined, decor, fx }, output);
-  if (dark > 0 && !lit) drawNightFx(ctx, tl, br, dark, now, mood);
+  if (dark > 0 && !lit) drawNightFx(ctx, tl, br, dark, now, mood, undefined, ctx === output ? 1 : scale);
   // In 2D, finish the environment before enlarging it so the edge strips and dust stay in the same
   // pixel budget. With WebGL the base was already captured and these highlights belong on the overlay.
   if (lit && ctx !== output) {

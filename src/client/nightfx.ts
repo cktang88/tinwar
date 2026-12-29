@@ -82,9 +82,13 @@ const rainSeed = (() => { const rand = seeded(17); return Array.from({ length: 1
  * Paints the night over the world drawn so far. `dark` is the eased 0..1 dusk. Returns the number of lights painted, for the dev probe.
  * `lights` defaults to every live light (lighting.ts); the view is culled and capped.
  */
-export function drawNightFx(ctx: CanvasRenderingContext2D, tl: Point, br: Point, dark: number, now: number, mood: Mood | undefined, lights?: readonly ResolvedLight[]): number {
+export function drawNightFx(ctx: CanvasRenderingContext2D, tl: Point, br: Point, dark: number, now: number, mood: Mood | undefined, lights?: readonly ResolvedLight[], sceneScale = 1): number {
   const vw = br.x - tl.x, vh = br.y - tl.y;
-  const w = Math.max(8, Math.ceil(vw / CELL)), h = Math.max(8, Math.ceil(vh / CELL));
+  // Use the same linear budget for these soft pools, the glow and the fog as the scene they
+  // illuminate. Account for rounding on each axis so lights remain centred on their fixtures.
+  const cell = CELL / sceneScale;
+  const w = Math.max(8, Math.ceil(vw / cell)), h = Math.max(8, Math.ceil(vh / cell));
+  const sx = sceneScale === 1 ? 1 / CELL : w / vw, sy = sceneScale === 1 ? 1 / CELL : h / vh;
   if (!shade) { shade = document.createElement('canvas'); glow = document.createElement('canvas'); fogc = document.createElement('canvas'); mask = document.createElement('canvas'); }
   if (shade.width !== w || shade.height !== h) { shade.width = w; shade.height = h; glow!.width = w; glow!.height = h; fogc!.width = w; fogc!.height = h; mask!.width = w; mask!.height = h; }
   const amb = ambientFor(dark, false, mood);
@@ -110,7 +114,7 @@ export function drawNightFx(ctx: CanvasRenderingContext2D, tl: Point, br: Point,
     mk.clearRect(0, 0, w, h);
     mk.globalCompositeOperation = 'lighter';
   }
-  const to = (x: number, y: number): [number, number] => [(x - tl.x) / CELL, (y - tl.y) / CELL];
+  const to = (x: number, y: number): [number, number] => [(x - tl.x) * sx, (y - tl.y) * sy];
   // A crowded view (a market full of stalls) would add up to a flat wash, so every light gives a little back as the count climbs.
   const k = amb.gain * 1.25 * Math.min(1, 30 / Math.max(1, picked.length));
   const cx = (tl.x + br.x) / 2, cy = (tl.y + br.y) / 2, span = Math.max(vw, vh) * 0.75;
@@ -130,7 +134,7 @@ export function drawNightFx(ctx: CanvasRenderingContext2D, tl: Point, br: Point,
     const reach = !l.cone && l.radius > 140 ? 140 + (l.radius - 140) * 0.6 : l.radius;
     // Own lamp: a small flashlight pool, and lights far from the centre of the view give a little back.
     const mine = (l0.pri ?? 0) >= 40;
-    const [x, y] = to(l.x, l.y), r = (mine ? Math.min(reach, 120) : reach) / CELL;
+    const [x, y] = to(l.x, l.y), r = (mine ? Math.min(reach, 120) : reach) / cell;
     const lv = l.level * k * (mine ? 0.45 : 1) * (1 - 0.3 * Math.min(1, Math.hypot(l.x - cx, l.y - cy) / span));
     if (l.cone) {
       const own = crowd(l0);
@@ -157,7 +161,7 @@ export function drawNightFx(ctx: CanvasRenderingContext2D, tl: Point, br: Point,
     for (const f of fogSeed) {
       const fx = (((f.x * vw * 1.6 + t * dx * f.v - tl.x * 0.4) % (vw * 1.6)) + vw * 1.6) % (vw * 1.6) - vw * 0.3;
       const fy = (((f.y * vh * 1.6 + t * dy * f.v + Math.sin(t * 0.07 + f.ph) * 40 - tl.y * 0.4) % (vh * 1.6)) + vh * 1.6) % (vh * 1.6) - vh * 0.3;
-      const r = Math.max(vw, vh) * 0.32 * f.r / CELL, x = fx / CELL, y = fy / CELL;
+      const r = Math.max(vw, vh) * 0.32 * f.r / cell, x = fx * sx, y = fy * sy;
       pool(fc, x, y, r, amb.fog.rgb, amb.fog.density * 0.22 * (0.6 + 0.4 * Math.sin(t * 0.2 + f.ph)));
     }
     // Haze is only seen where light falls on it: it never lifts the dark floor.
