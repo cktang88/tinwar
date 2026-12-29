@@ -2,7 +2,35 @@
 
 Use the seeded replay to compare renderers, then check a real match. Use the same browser, graphics settings, viewport and machine. Close other CPU-intensive work first. A headless browser using software rasterization can have very different bottlenecks from a laptop or phone with hardware acceleration.
 
-## Recorded results
+## All playable maps at 1080p
+
+This run compares the original renderer at `ebc3504` with the first round of optimizations at `e35dd47`. Headless Chromium 156 reported SwiftShader on a four-vCPU Linux host. Auto picked Low with FX off. Each build drew 3,600 measured frames, split into two 120-frame samples per map with 48 warm-up frames per trial. Each pair used the same seed (731), camera and actions, then reversed browser launch order for the second pair.
+
+| Map | Average FPS before → after | Gain | Slowest 10% FPS before → after | Gain |
+| --- | ---: | ---: | ---: | ---: |
+| Causeway | 12.30 → 14.34 | 1.17× | 7.54 → 7.06 | 0.94× |
+| Plaza | 14.44 → 23.53 | 1.63× | 8.52 → 13.21 | 1.55× |
+| Market | 15.48 → 24.04 | 1.55× | 10.14 → 12.52 | 1.23× |
+| Museum | 14.47 → 16.42 | 1.13× | 7.70 → 10.51 | 1.36× |
+| Subpen | 10.65 → 19.78 | 1.86× | 6.49 → 13.98 | 2.15× |
+| Quarry | 9.57 → 10.86 | 1.13× | 5.18 → 4.75 | 0.92× |
+| Old Town | 12.13 → 18.90 | 1.56× | 7.78 → 12.10 | 1.55× |
+| Park | 11.30 → 12.16 | 1.08× | 6.32 → 6.05 | 0.96× |
+| Railyard | 13.47 → 18.30 | 1.36× | 8.09 → 11.52 | 1.42× |
+| Summit | 17.02 → 19.18 | 1.13× | 10.74 → 13.20 | 1.23× |
+| Embassy | 13.22 → 24.49 | 1.85× | 7.70 → 15.81 | 2.05× |
+| Airbase | 7.69 → 12.71 | 1.65× | 3.03 → 5.09 | 1.68× |
+| Wasteland | 8.32 → 10.13 | 1.22× | 3.27 → 4.11 | 1.26× |
+| **TDM only** | 11.69 → 15.90 | 1.36× | 5.46 → 6.97 | 1.28× |
+| Range | 48.65 → 47.84 | 0.98× | 23.97 → 28.19 | 1.18× |
+| Outpost | 15.29 → 28.18 | 1.84× | 10.74 → 17.13 | 1.59× |
+| **All 15** | 12.52 → 17.16 | 1.37× | 5.74 → 7.31 | 1.27× |
+
+The first 13 rows are TDM. Range uses target practice and Outpost uses Zombies. The overall rows pool raw intervals. Average FPS rose on 14 of the 15 maps. The slowest tenth improved on 12, with declines on Quarry, Park and Causeway. None met both targets here. The trial-to-trial variation was large. For example, Park averaged 9.06 and 15.03 FPS in the two original runs.
+
+Scenery ran at full resolution before. Auto reduced it to half the display width and height on the TDM maps except one Market run at 62.5%. Outpost varied between 50% and 80%. Range stayed at full resolution. The player layer was 1920 × 1080 throughout. These rates cover the world replay on a software renderer. Measure the full game on the physical devices of interest before extrapolating.
+
+### Earlier spot checks
 
 The comparison below uses `ebc3504` and `58c2d73` in headless Chromium 156 on a four-vCPU Linux host. Chrome reported SwiftShader. Auto selected Low with FX off in both builds. All sampled frames kept the player overlay at 1920 × 1080. The environment ran at 1920 × 1080 before and 960 × 540 after.
 
@@ -13,7 +41,7 @@ The comparison below uses `ebc3504` and `58c2d73` in headless Chromium 156 on a 
 
 Each cell pools two 120-frame runs per build. Plaza ran old, new, new, old. Causeway ran new, old, old, new. The host varied substantially, especially on Causeway where the two baseline runs averaged 9.46 and 18.28 FPS. The two optimized runs averaged 16.55 and 17.14 FPS. These samples fell short of doubling average FPS and tripling the slowest tenth. Measure again on physical GPUs and the devices of interest before extrapolating.
 
-### Remaining cost
+### Frame budgets in the spot checks
 
 On Plaza the average interval fell from 86.7 to 55.1 ms. Doubling the baseline rate would require 43.4 ms. The slowest tenth still averaged 88.2 ms against a 41.0 ms target. On Causeway those remaining budgets are 40.1 ms average and 56.0 ms for the slowest tenth, compared with measured intervals of 59.4 and 84.1 ms.
 
