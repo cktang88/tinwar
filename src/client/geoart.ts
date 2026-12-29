@@ -43,28 +43,28 @@ export const geoDebug = (): boolean => {
   try { return /[?&]geo=1/.test(location.search) || localStorage.getItem('skirmishGeo') === '1'; } catch { return false; }
 };
 
-type Shape = { poly: MapPoly; pts: Pt[]; x0: number; y0: number; x1: number; y1: number; area: number };
-const SHAPES = new WeakMap<MapPoly, Shape>();
+type Shape = { poly: MapPoly; pts: Pt[]; contact: Pt[]; path?: Path2D; x0: number; y0: number; x1: number; y1: number };
 function shapeOf(poly: MapPoly): Shape {
-  let s = SHAPES.get(poly);
-  if (!s) {
-    let a = 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    const p = poly.points;
-    for (let i = 0; i < p.length; i++) {
-      const q = p[i]!, r = p[(i + 1) % p.length]!;
-      a += q.x * r.y - r.x * q.y;
-      x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y);
-    }
-    s = { poly, pts: a < 0 ? [...p].reverse() : [...p], x0, y0, x1, y1, area: Math.abs(a / 2) };
-    SHAPES.set(poly, s);
+  let a = 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  const p = poly.points;
+  for (let i = 0; i < p.length; i++) {
+    const q = p[i]!, r = p[(i + 1) % p.length]!;
+    a += q.x * r.y - r.x * q.y;
+    x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y);
   }
-  return s;
+  const pts = a < 0 ? [...p].reverse() : [...p];
+  const contact = pts.map(({ x, y }) => ({ x, y: y + (poly.height ?? 14) / 2 }));
+  return { poly, pts, contact, x0, y0, x1, y1 };
 }
+
+const contour = (g: CanvasPath, pts: readonly Pt[]) => {
+  pts.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)));
+  g.closePath();
+};
 
 const trace = (g: CanvasRenderingContext2D, pts: readonly Pt[]) => {
   g.beginPath();
-  pts.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)));
-  g.closePath();
+  contour(g, pts);
 };
 
 /** South-facing edges of a positive-area polygon: the ones that run leftward on screen. */
@@ -135,25 +135,20 @@ export function drawExtruded(g: CanvasRenderingContext2D, pts: readonly Pt[], h:
 
 const touches = (s: Shape, v: GeoView, pad: number) => s.x1 >= v.x0 - pad && s.x0 <= v.x1 + pad && s.y1 >= v.y0 - pad && s.y0 <= v.y1 + pad + 80;
 
-/** Every polygon on the map in view. Taller ones are drawn after shorter ones of a group, and groups from north to south. */
-export function drawPolys(g: CanvasRenderingContext2D, info: GeoInfo): void {
-  const polys = info.map.polys;
-  if (!polys?.length) return;
-  const theme = themeOf(info.map.theme);
-  const shapes = polys.map(shapeOf).filter((s) => touches(s, info.view, 40));
-  if (!shapes.length) return;
-  g.save();
-  g.lineJoin = 'round';
-  // Contact shade hugging every base, then the cast shadow: the footprint (lowered by the front face) swept along the key light, one flat dark fill.
-  const cast = shapes.filter((s) => (s.poly.height ?? 14) > 0 && !kitShadowed(s.poly));
-  g.strokeStyle = 'rgba(10,12,18,0.10)';
-  g.lineWidth = 16;
-  for (const s of cast) { trace(g, s.pts.map((p) => ({ x: p.x, y: p.y + (s.poly.height ?? 14) * 0.5 }))); g.stroke(); }
-  g.strokeStyle = 'rgba(10,12,18,0.16)';
-  g.lineWidth = 7;
-  for (const s of cast) { trace(g, s.pts.map((p) => ({ x: p.x, y: p.y + (s.poly.height ?? 14) * 0.5 }))); g.stroke(); }
-  g.fillStyle = 'rgba(10,12,18,0.34)';
-  g.beginPath();
+// Only the last view for a map is retained. The static groups survive camera movement until
+// a polygon enters or leaves. A newly baked vehicle takes ownership of its shadow independently.
+type PolyBatch = { source: Shape[]; visible: Shape[]; groups: Shape[][]; cast: Shape[]; shadow?: Path2D };
+const batches = new WeakMap<readonly MapPoly[], PolyBatch>();
+const sameShapes = (a: Shape[], b: Shape[]) => a.length === b.length && a.every((s, i) => s === b[i]);
+
+function groupsOf(shapes: Shape[]) {
+  const groups = new Map<string, Shape[]>();
+  shapes.forEach((s, i) => { const k = s.poly.group ?? `#${i}`; (groups.get(k) ?? groups.set(k, []).get(k)!).push(s); });
+  return [...groups.values()].sort((a, b) => Math.max(...a.map((s) => s.y1)) - Math.max(...b.map((s) => s.y1)));
+}
+
+/** Sweep the footprints along the key light. Overlapping shadows get a single nonzero fill. */
+function sweep(g: CanvasPath, cast: Shape[]) {
   for (const s of cast) {
     const h = s.poly.height ?? 14, len = Math.min(120, h * 1.8);
     const vx = LIGHT.x * len, vy = h + LIGHT.y * len, n = s.pts.length;
@@ -168,12 +163,48 @@ export function drawPolys(g: CanvasRenderingContext2D, info: GeoInfo): void {
       g.closePath();
     }
   }
-  g.fill('nonzero');
+}
+
+function strokeContact(g: CanvasRenderingContext2D, s: Shape) {
+  if (typeof Path2D === 'undefined') { trace(g, s.contact); g.stroke(); return; }
+  if (!s.path) { s.path = new Path2D(); contour(s.path, s.contact); }
+  g.stroke(s.path);
+}
+
+/** Every polygon on the map in view. Taller ones are drawn after shorter ones of a group, and groups from north to south. */
+export function drawPolys(g: CanvasRenderingContext2D, info: GeoInfo): void {
+  const polys = info.map.polys;
+  if (!polys?.length) return;
+  const theme = themeOf(info.map.theme);
+  let batch = batches.get(polys);
+  if (!batch) {
+    batch = { source: polys.map(shapeOf), visible: [], groups: [], cast: [] };
+    batches.set(polys, batch);
+  }
+  const shapes = batch.source.filter((s) => touches(s, info.view, 40));
+  if (!shapes.length) return;
+  if (!sameShapes(shapes, batch.visible)) {
+    batch.visible = shapes;
+    batch.groups = groupsOf(shapes);
+  }
+  const cast = shapes.filter((s) => (s.poly.height ?? 14) > 0 && !kitShadowed(s.poly));
+  if (!sameShapes(cast, batch.cast)) {
+    batch.cast = cast;
+    if (typeof Path2D !== 'undefined') { batch.shadow = new Path2D(); sweep(batch.shadow, cast); }
+  }
+  g.save();
+  g.lineJoin = 'round';
+  g.strokeStyle = 'rgba(10,12,18,0.10)';
+  g.lineWidth = 16;
+  for (const s of cast) strokeContact(g, s);
+  g.strokeStyle = 'rgba(10,12,18,0.16)';
+  g.lineWidth = 7;
+  for (const s of cast) strokeContact(g, s);
+  g.fillStyle = 'rgba(10,12,18,0.34)';
+  if (batch.shadow) g.fill(batch.shadow, 'nonzero');
+  else { g.beginPath(); sweep(g, cast); g.fill('nonzero'); }
   g.restore();
-  const groups = new Map<string, Shape[]>();
-  shapes.forEach((s, i) => { const k = s.poly.group ?? `#${i}`; (groups.get(k) ?? groups.set(k, []).get(k)!).push(s); });
-  const ordered = [...groups.values()].sort((a, b) => Math.max(...a.map((s) => s.y1)) - Math.max(...b.map((s) => s.y1)));
-  for (const group of ordered) {
+  for (const group of batch.groups) {
     if (theme?.drawSetPiece?.(g, group.map((s) => s.poly), info)) continue;
     const mine = group.filter((s) => {
       if (!theme?.drawPoly?.(g, s.poly, info)) return true;
