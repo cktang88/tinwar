@@ -66,9 +66,11 @@ void main(){
     vec2 d = (v - 0.5) * ca;
     c = vec3(texture2D(src, v + d).r, texture2D(src, v).g, texture2D(src, v - d).b);
   } else c = texture2D(src, v).rgb;
-  vec3 b = (texture2D(bloomA, v).rgb * 0.55 + texture2D(bloomB, v).rgb * 0.95) * bloom;
-  b *= vec3(1.0, 0.88, 0.7);
-  c = 1.0 - (1.0 - c) * (1.0 - min(b, vec3(0.95)));
+  if (bloom > 0.0) {
+    vec3 b = (texture2D(bloomA, v).rgb * 0.55 + texture2D(bloomB, v).rgb * 0.95) * bloom;
+    b *= vec3(1.0, 0.88, 0.7);
+    c = 1.0 - (1.0 - c) * (1.0 - min(b, vec3(0.95)));
+  }
   float ax = 1.0 - clamp(min(v.x, 1.0 - v.x) / reach.x, 0.0, 1.0);
   float ay = 1.0 - clamp(min(v.y, 1.0 - v.y) / reach.y, 0.0, 1.0);
   float edge = 1.0 - (1.0 - ax * ax) * (1.0 - ay * ay);
@@ -77,8 +79,10 @@ void main(){
   c = pow(c, vec3(1.0 / gamma));
   float l = dot(c, vec3(0.299, 0.587, 0.114));
   c = mix(vec3(l), c, sat);
-  float n = hash(floor(gl_FragCoord.xy / gscale) + seed) - 0.5;
-  c += n * 2.0 * grain * (1.0 - 0.5 * l);
+  if (grain > 0.0) {
+    float n = hash(floor(gl_FragCoord.xy / gscale) + seed) - 0.5;
+    c += n * 2.0 * grain * (1.0 - 0.5 * l);
+  }
   gl_FragColor = vec4(c, 1.0);
 }`;
 
@@ -287,6 +291,10 @@ export function initPostfx(el: HTMLCanvasElement): FxMode {
         blur: compile(gl, BLUR, ['src', 'dir']),
         comp: compile(gl, COMPOSITE, ['src', 'bloomA', 'bloomB', 'bloom', 'ca', 'vig', 'grain', 'seed', 'gamma', 'sat', 'gscale', 'reach', 'lift', 'gain']),
       };
+      // Sampler assignments belong to the program. Every src uses the default unit 0.
+      gl.useProgram(progs.comp.p);
+      gl.uniform1i(progs.comp.u.bloomA, 1);
+      gl.uniform1i(progs.comp.u.bloomB, 2);
       const buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
@@ -338,12 +346,34 @@ function resizeTargets(w: number, h: number) {
   quarter = [target(g, qw, qh), target(g, qw, qh)];
 }
 
-function pass(g: WebGLRenderingContext, prog: Prog, out: Target | null, w: number, h: number, inputs: WebGLTexture[], names: string[]) {
-  g.useProgram(prog.p);
-  g.bindFramebuffer(g.FRAMEBUFFER, out ? out.fbo : null);
-  g.viewport(0, 0, w, h);
-  inputs.forEach((t, i) => { g.activeTexture(g.TEXTURE0 + i); g.bindTexture(g.TEXTURE_2D, t); g.uniform1i(prog.u[names[i]], i); });
+/** Bloom uses one source on unit 0. The caller has already selected the program to set its uniforms. */
+function blit(g: WebGLRenderingContext, out: Target, source: WebGLTexture) {
+  g.bindFramebuffer(g.FRAMEBUFFER, out.fbo);
+  g.viewport(0, 0, out.w, out.h);
+  g.bindTexture(g.TEXTURE_2D, source);
   g.drawArrays(g.TRIANGLES, 0, 3);
+}
+
+function drawBloom(g: WebGLRenderingContext, scene: WebGLTexture, w: number, h: number, threshold: number) {
+  const [h0, h1] = half, [q0, q1] = quarter;
+  g.useProgram(progs.bright.p);
+  g.uniform2f(progs.bright.u.texel, 1 / w, 1 / h);
+  g.uniform1f(progs.bright.u.thr, threshold);
+  blit(g, h0, scene);
+  // Bloom follows the base's pixel budget, but keep its blur radius in display pixels.
+  g.useProgram(progs.blur.p);
+  g.uniform2f(progs.blur.u.dir, 1 / Math.max(2, w >> 1), 0);
+  blit(g, h1, h0.tex);
+  g.uniform2f(progs.blur.u.dir, 0, 1 / Math.max(2, h >> 1));
+  blit(g, h0, h1.tex);
+  g.useProgram(progs.down.p);
+  g.uniform2f(progs.down.u.texel, 1 / h0.w, 1 / h0.h);
+  blit(g, q0, h0.tex);
+  g.useProgram(progs.blur.p);
+  g.uniform2f(progs.blur.u.dir, 1 / Math.max(2, w >> 2), 0);
+  blit(g, q1, q0.tex);
+  g.uniform2f(progs.blur.u.dir, 0, 1 / Math.max(2, h >> 2));
+  blit(g, q0, q1.tex);
 }
 
 /**
@@ -381,7 +411,6 @@ export function processFrame(source: HTMLCanvasElement, c: Context, now: number,
   // frame, since iOS Safari's vh outgrows the visible area while its toolbar shows and would stretch the world under the HUD.
   fitCanvas(canvas, layerBox(source, cssW, cssH));
   if (!shown) { canvas.hidden = false; shown = true; }
-  resizeTargets(captured?.baseW ?? w, captured?.baseH ?? h);
   const grade: Grade = gradeFor(c);
   g.activeTexture(g.TEXTURE0);
   g.bindTexture(g.TEXTURE_2D, srcTex);
@@ -409,31 +438,20 @@ export function processFrame(source: HTMLCanvasElement, c: Context, now: number,
       disableLighting(String(err).slice(0, 80));
     }
   } else lastLit = 0;
-  const [h0, h1] = half, [q0, q1] = quarter;
-  g.useProgram(progs.bright.p);
-  g.uniform2f(progs.bright.u.texel, 1 / w, 1 / h);
-  g.uniform1f(progs.bright.u.thr, grade.bloomThreshold);
-  pass(g, progs.bright, h0, h0.w, h0.h, [scene], ['src']);
-  // Bloom follows the base's pixel budget, but keep its blur radius in display pixels.
-  g.useProgram(progs.blur.p);
-  g.uniform2f(progs.blur.u.dir, 1 / Math.max(2, w >> 1), 0);
-  pass(g, progs.blur, h1, h1.w, h1.h, [h0.tex], ['src']);
-  g.uniform2f(progs.blur.u.dir, 0, 1 / Math.max(2, h >> 1));
-  pass(g, progs.blur, h0, h0.w, h0.h, [h1.tex], ['src']);
-  g.useProgram(progs.down.p);
-  g.uniform2f(progs.down.u.texel, 1 / h0.w, 1 / h0.h);
-  pass(g, progs.down, q0, q0.w, q0.h, [h0.tex], ['src']);
-  g.useProgram(progs.blur.p);
-  g.uniform2f(progs.blur.u.dir, 1 / Math.max(2, w >> 2), 0);
-  pass(g, progs.blur, q1, q1.w, q1.h, [q0.tex], ['src']);
-  g.uniform2f(progs.blur.u.dir, 0, 1 / Math.max(2, h >> 2));
-  pass(g, progs.blur, q0, q0.w, q0.h, [q1.tex], ['src']);
+  const bloom = grade.bloomStrength * plan.bloom * (currentMood()?.glow ?? 1) * (1 + 0.35 * Math.min(1, c.night));
+  // Low with Effects explicitly enabled still grades the scene. Avoid six passes and four
+  // render targets when the two bloom textures would have zero weight.
+  g.activeTexture(g.TEXTURE0);
+  if (bloom > 0) {
+    resizeTargets(cap?.baseW ?? w, cap?.baseH ?? h);
+    drawBloom(g, scene, w, h, grade.bloomThreshold);
+  }
 
   const p = progs.comp, u = p.u;
   g.useProgram(p.p);
   const pl = pulseNow > 0 ? decayPulse(pulseNow, now - pulseAt) : 0;
   const [rx, ry] = vignetteReach(cssW, cssH);
-  g.uniform1f(u.bloom, grade.bloomStrength * plan.bloom * (currentMood()?.glow ?? 1) * (1 + 0.35 * Math.min(1, c.night)));
+  g.uniform1f(u.bloom, bloom);
   g.uniform1f(u.ca, pl * 0.012);
   g.uniform1f(u.vig, vigStrength);
   g.uniform1f(u.grain, grade.grain * plan.grain);
@@ -444,7 +462,15 @@ export function processFrame(source: HTMLCanvasElement, c: Context, now: number,
   g.uniform2f(u.reach, rx, ry);
   g.uniform3f(u.lift, ...grade.lift);
   g.uniform3f(u.gain, ...grade.gain);
-  pass(g, p, null, w, h, [scene, h0.tex, q0.tex], ['src', 'bloomA', 'bloomB']);
+  g.bindFramebuffer(g.FRAMEBUFFER, null);
+  g.viewport(0, 0, w, h);
+  g.bindTexture(g.TEXTURE_2D, scene);
+  // WebGL requires complete sampler bindings even on the zero-bloom branch.
+  g.activeTexture(g.TEXTURE1);
+  g.bindTexture(g.TEXTURE_2D, bloom > 0 ? half[0].tex : scene);
+  g.activeTexture(g.TEXTURE2);
+  g.bindTexture(g.TEXTURE_2D, bloom > 0 ? quarter[0].tex : scene);
+  g.drawArrays(g.TRIANGLES, 0, 3);
   lastCpuMs = lastCpuMs * 0.9 + (performance.now() - t0) * 0.1;
   if (!forced && !holdGovernors && !attractHold) {
     const t = performance.now();
