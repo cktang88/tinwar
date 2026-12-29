@@ -1,3 +1,4 @@
+import type { TileRequest, TileReply } from '../waterworker.ts';
 import type { Pt } from '../../shared/geom.ts';
 import type { MapDef } from '../../shared/maps.ts';
 import { decideFx, watchdog } from '../fxparams.ts';
@@ -330,7 +331,7 @@ function initGL(prep: WaterPrep): GlState | null {
     const tex = g.createTexture()!;
     g.bindTexture(g.TEXTURE_2D, tex);
     g.pixelStorei(g.UNPACK_ALIGNMENT, 1);
-    g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, prep.cells, prep.cells, 0, g.RGBA, g.UNSIGNED_BYTE, field(prep));
+    g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, prep.cells, prep.cells, 0, g.RGBA, g.UNSIGNED_BYTE, fieldOf(prep));
     g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR);
     g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MAG_FILTER, g.LINEAR);
     g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE);
@@ -413,7 +414,7 @@ function drawGL(ctx: CanvasRenderingContext2D, now: number, view: { x0: number; 
 const TILE = 512;
 /** Each baked tile carries a 2 px skirt of its neighbours' pixels so a fractional camera scale never opens a seam between tiles. */
 const SKIRT = 2;
-const TILE_PX = TILE + 2 * SKIRT;
+export const TILE_PX = TILE + 2 * SKIRT;
 const BAND_EDGES = [34, 96, 170, 250, 340, 470] as const;
 // Night-op tones: the plain water sits below the quay in brightness, so the shade and the lamps' pools do the lifting.
 const BAND_COLORS = ['#356f72', '#2e6270', '#285366', '#1d3f52', '#193846', '#143040', '#102836'] as const;
@@ -422,10 +423,66 @@ const rgbOfHex = (h: string): [number, number, number] => { const v = parseInt(h
 const BAND_RGB = BAND_COLORS.map(rgbOfHex);
 
 const fields = new WeakMap<WaterPrep, Uint8Array>();
-const fieldOf = (prep: WaterPrep): Uint8Array => { let f = fields.get(prep); if (!f) { f = field(prep); fields.set(prep, f); } return f; };
+export const fieldOf = (prep: WaterPrep): Uint8Array => { let f = fields.get(prep); if (!f) { f = field(prep); fields.set(prep, f); } return f; };
 /** A baked tile, or `false` for one with no water in it at all (blitting a clear tile every frame is pure cost). */
-const tiles = new Map<string, HTMLCanvasElement | false>();
-onMapChange(() => { tiles.clear(); job = null; });
+type Tile = HTMLCanvasElement | ImageBitmap | false;
+const tiles = new Map<string, Tile>();
+function releaseTile(tile: Tile) { if (tile && 'close' in tile) tile.close(); }
+
+function keepTile(key: string, tile: Tile) {
+  tiles.set(key, tile);
+  if (tiles.size <= TILE_LIMIT) return;
+  const oldest = tiles.keys().next().value!;
+  releaseTile(tiles.get(oldest)!);
+  tiles.delete(oldest);
+}
+
+// At most one tile in flight. After a fast camera move the very next request is for the current view.
+let baker: Worker | null = null;
+let baking: WaterPrep | null = null;
+let pending: string | null = null;
+let failed = false;
+function stopBaker() {
+  baker?.terminate();
+  baker = null;
+  baking = null;
+  pending = null;
+}
+function resetTiles() {
+  stopBaker();
+  for (const tile of tiles.values()) releaseTile(tile);
+  tiles.clear();
+  job = null;
+}
+onMapChange(resetTiles);
+
+function requestTile(prep: WaterPrep, key: string, tx: number, ty: number): boolean {
+  if (failed || typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') return false;
+  if (pending) return true;
+  try {
+    if (!baker) {
+      const worker = new Worker(new URL('./water.js', import.meta.url), { type: 'module' });
+      baker = worker;
+      worker.onmessage = ({ data }: MessageEvent<TileReply>) => {
+        if (worker !== baker || data.key !== pending) { releaseTile(data.image); return; }
+        if (data.field) fields.set(baking!, data.field);
+        keepTile(data.key, data.image);
+        pending = null;
+      };
+      worker.onerror = worker.onmessageerror = () => {
+        if (worker === baker) { failed = true; stopBaker(); }
+      };
+    }
+    baker.postMessage({ key, tx, ty, init: baking === prep ? undefined : prep } satisfies TileRequest);
+    baking = prep;
+    pending = key;
+    return true;
+  } catch {
+    failed = true;
+    stopBaker();
+    return false;
+  }
+}
 let prepSeq = 0;
 const prepIds = new WeakMap<WaterPrep, number>();
 const prepId = (p: WaterPrep): number => { let i = prepIds.get(p); if (i === undefined) { i = ++prepSeq; prepIds.set(p, i); } return i; };
@@ -534,17 +591,16 @@ function advanceBake(now: () => number = () => performance.now()): void {
     img.data.set(tilePixels);
     g.putImageData(img, 0, 0);
   }
-  tiles.set(job.key, tile);
-  if (tiles.size > TILE_LIMIT) tiles.delete(tiles.keys().next().value as string);
+  keepTile(job.key, tile);
   job = null;
 }
 
 /** The baked tile, `false` for one with no water, or null while it is still being painted (the first one asked for starts). */
-function tileFor(prep: WaterPrep, tx: number, ty: number): HTMLCanvasElement | false | null {
+function tileFor(prep: WaterPrep, tx: number, ty: number): Tile | null {
   const key = `${prepId(prep)}:${tx},${ty}`;
   const hit = tiles.get(key);
   if (hit !== undefined) { tiles.delete(key); tiles.set(key, hit); return hit; }
-  job ??= { key, prep, tx, ty, row: 0, wet: false };
+  if (!requestTile(prep, key, tx, ty)) job ??= { key, prep, tx, ty, row: 0, wet: false };
   return null;
 }
 
@@ -574,6 +630,8 @@ function drawPlain(g: CanvasRenderingContext2D, now: number, view: { x0: number;
     g.restore();
   }
   advanceBake();
+  // The worker is still computing the first distance field. Avoid rebuilding it here for the glints.
+  if (pending && !fields.has(prep)) return;
   // Wavelets: short arcs, a few to a screen, each rising, drifting and fading over about five seconds. Never near an edge.
   const CELL = 210;
   g.lineCap = 'round'; g.lineWidth = 3;
@@ -626,5 +684,5 @@ export function drawWater(ctx: CanvasRenderingContext2D, now: number, view: { x0
 }
 
 /** For tests and the frame-time probe: resets the module's GL state. */
-export function resetWater(): void { tiles.clear(); gl = null; glFailed = false; glMap = ''; tier = 0; preps.clear(); }
+export function resetWater(): void { resetTiles(); failed = false; gl = null; glFailed = false; glMap = ''; tier = 0; preps.clear(); }
 export { calm };
