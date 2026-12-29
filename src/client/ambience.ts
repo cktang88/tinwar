@@ -11,7 +11,8 @@ import { owningVignette, setVignette } from './postfx.ts';
  * the vignette is four gradient strips, the dust a few dozen specks, and the night shade is drawn small and scaled up.
  */
 
-let vignette: { w: number; h: number; strength: number; image: HTMLCanvasElement } | null = null;
+// A highlight reel can be drawing on a smaller canvas at the same time as the match.
+const vignettes = new WeakMap<CanvasRenderingContext2D, { dpr: number; strength: number; image: HTMLCanvasElement }>();
 
 /**
  * Darkens the screen's edges. The four strips are painted once into a screen-sized canvas and blitted, since a gradient
@@ -21,11 +22,13 @@ export function drawVignette(ctx: CanvasRenderingContext2D, w: number, h: number
   // With the shader pass on, the vignette is part of its composite (cheaper, and never doubled).
   if (owningVignette()) { setVignette(strength); return; }
   const pw = ctx.canvas.width ?? Math.ceil(w * dpr), ph = ctx.canvas.height ?? Math.ceil(h * dpr);
-  if (!vignette || vignette.w !== pw || vignette.h !== ph || vignette.strength !== strength) {
-    const image = vignette?.image ?? document.createElement('canvas');
-    image.width = pw;
-    image.height = ph;
-    const g = image.getContext('2d')!;
+  const vignette = vignettes.get(ctx);
+  const img = vignette?.image ?? document.createElement('canvas');
+  if (!vignette || img.width !== pw || img.height !== ph || vignette.strength !== strength || vignette.dpr !== dpr) {
+    if (img.width !== pw) img.width = pw;
+    if (img.height !== ph) img.height = ph;
+    const g = img.getContext('2d')!;
+    g.clearRect(0, 0, pw, ph);
     const reachX = Math.min(pw * 0.26, 320 * dpr), reachY = Math.min(ph * 0.26, 230 * dpr);
     const grad = (x0: number, y0: number, x1: number, y1: number) => {
       const gr = g.createLinearGradient(x0, y0, x1, y1);
@@ -38,10 +41,9 @@ export function drawVignette(ctx: CanvasRenderingContext2D, w: number, h: number
       [0, 0, reachX, ph, grad(0, 0, reachX, 0)], [pw - reachX, 0, reachX, ph, grad(pw, 0, pw - reachX, 0)],
       [0, 0, pw, reachY, grad(0, 0, 0, reachY)], [0, ph - reachY, pw, reachY, grad(0, ph, 0, ph - reachY)],
     ] as const) { g.fillStyle = gr; g.fillRect(x, y, ww, hh); }
-    vignette = { w: pw, h: ph, strength, image };
+    vignettes.set(ctx, { dpr, strength, image: img });
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  const img = vignette.image;
   const rx = Math.min(pw * 0.26, 320 * dpr), ry = Math.min(ph * 0.26, 230 * dpr);
   ctx.drawImage(img, 0, 0, rx, ph, 0, 0, rx, ph);
   ctx.drawImage(img, pw - rx, 0, rx, ph, pw - rx, 0, rx, ph);

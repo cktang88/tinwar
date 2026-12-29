@@ -17,7 +17,7 @@ function recordingContext() {
     set: (t, k, v) => { t[k] = v; return true; },
   }) as unknown as CanvasRenderingContext2D;
 }
-Object.assign(globalThis, { document: { createElement: () => { const ctx = recordingContext(); return { width: 0, height: 0, getContext: () => ctx }; } } });
+Object.assign(globalThis, { document: { addEventListener() {}, createElement: () => { const ctx = recordingContext(); return { width: 0, height: 0, getContext: () => ctx }; } } });
 const { drawNightFx } = await import('../src/client/nightfx.ts');
 
 const lamp = (x: number, y: number, level = 1): ResolvedLight => ({ x, y, radius: 120, rgb: [1, 0.8, 0.5], level, cone: null, size: 5, inside: 10, shadows: false, beam: 0 });
@@ -40,4 +40,18 @@ test('however many pools stack, the light is clamped under a soft ceiling and th
   const [light, glow] = ceilings.map(rgb);
   assert.ok(light!.every((c) => c < 255 && c >= 0.9 * 255), `no channel of the light reaches white (${light})`);
   assert.ok(glow!.every((c) => c <= 0.6 * 255) && glow![0]! > glow![1]! && glow![1]! > glow![2]!, `the glow is capped low and warm (${glow})`);
+});
+
+test('a simultaneous highlight reel never resizes the vignette being reused by the live view', async () => {
+  const { drawVignette } = await import('../src/client/ambience.ts');
+  const game = recordingContext(), reel = recordingContext();
+  const blits: HTMLCanvasElement[] = [];
+  Object.assign(game, { canvas: { width: 961, height: 541 }, drawImage: (img: HTMLCanvasElement) => blits.push(img) });
+  Object.assign(reel, { canvas: { width: 330, height: 190 } });
+  drawVignette(game, 1921, 1081, 0.5, 0.4);
+  drawVignette(reel, 330, 190, 1, 0.52);
+  assert.equal(blits[0]!.width, 961);
+  assert.equal(blits[0]!.height, 541);
+  drawVignette(game, 1921, 1081, 0.5, 0.4);
+  assert.equal(blits[0], blits.at(-1));
 });
