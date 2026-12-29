@@ -2,11 +2,11 @@
 // Usage: node combat.ts <run-dir> [room ...]   Rooms: tdm dom ffa (default: tdm dom).
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isPerkId, PERK_INFO, pickOptions, type GunId } from '../../../../src/shared/defs.ts';
+import { isPerkId, LEVELS, PERK_INFO, pickOptions, type GunId } from '../../../../src/shared/defs.ts';
 import { segmentEntersRectAt, type Rect } from '../../../../src/shared/sim/movement.ts';
 import type { Snapshot, Team } from '../../../../src/shared/protocol.ts';
 import { fillSnapshot } from '../../../../src/shared/wire.ts';
-import { dirKey, hold, joinFromMenu, key, openPage, respawnIfDead, sleep, type Dir } from './lib/browser.ts';
+import { dirKey, hold, joinFromMenu, key, navGridFor, openPage, pathStep, respawnIfDead, serversListed, sleep, type Dir } from './lib/browser.ts';
 
 const RUN = process.argv[2];
 if (!RUN) { console.error('usage: node combat.ts <run-dir> [room ...]'); process.exit(2); }
@@ -27,7 +27,7 @@ type Snap = {
   t: 'snap'; self: { id: number; viewRadius: number; perks: Record<string, string> }; players: Player[];
   crates: { id: number; x: number; y: number; size: number }[]; match: { mode: string }; events: { e: string }[];
 };
-const frames = { welcome: null as null | { id: number; mode: string; walls: Rect[] }, last: null as null | Snap, dmg: [] as (Dmg & { at: number })[] };
+const frames = { welcome: null as null | { id: number; mode: string; worldSize: number; walls: Rect[] }, last: null as null | Snap, dmg: [] as (Dmg & { at: number })[] };
 let socketId = '';
 let full: Snapshot | null = null;
 const page = await openPage({
@@ -73,6 +73,7 @@ function nearestTarget(self: Player, snap: Snap): { x: number; y: number; what: 
 async function joinRoom(room: string) {
   frames.welcome = null; frames.last = null; frames.dmg = [];
   await cdp('Page.navigate', { url: BASE });
+  if (!await serversListed(page, 30_000)) throw new Error('The room list never loaded');
   await joinFromMenu(page, { room: ROOM_INDEX[room], name: `Combat${Math.floor(Math.random() * 1e4)}` });
   expect(`${room}: joined (welcome frame on the page socket)`, await until(() => frames.welcome !== null && !!me(), 6000), `mode ${welcomeMode()}`);
 }
@@ -110,7 +111,11 @@ async function shootOnce(w: Watch): Promise<{ mine: Dmg[]; what: string } | null
   const t = nearestTarget(self, snap);
   if (!t) {
     // Crates are culled to the view, so with no bot near and no crate on screen the driver must go find one.
-    await hold(page, [self.x < 1500 ? 'right' : 'left', self.y < 1500 ? 'down' : 'up'], 400);
+    // Maps differ in size. Follow a route to the fighting instead of pressing into the first wall.
+    const { worldSize, walls } = frames.welcome!;
+    const center = { x: worldSize / 2, y: worldSize / 2 };
+    const target = snap.players.find((p) => p.alive && p.id !== self.id && (!self.team || self.team !== p.team)) ?? center;
+    await hold(page, pathStep(navGridFor(worldSize, walls), self, target), 220);
     return null;
   }
   const scale = Math.max(W, H) / (2 * (snap.self.viewRadius || 900));
@@ -160,7 +165,7 @@ async function perkDock(w: Watch) {
   const start = Date.now();
   const open = () => js(`!document.getElementById('perk-panel').hidden`);
   while (!(await open()) && Date.now() - start < 90_000) await shootOnce(w);
-  expect(`${w.room}: perk dock opens at 100 points`, await open(), `after ${((Date.now() - start) / 1000).toFixed(0)}s`);
+  expect(`${w.room}: perk dock opens at ${LEVELS[1].score} points`, await open(), `after ${((Date.now() - start) / 1000).toFixed(0)}s`);
   if (!(await open())) return;
   const rect = await js(`(() => { const r = document.getElementById('perk-panel').getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; })()`);
   const tiles = await js(`document.querySelectorAll('#perk-panel .perk').length`);
