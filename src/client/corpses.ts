@@ -79,23 +79,31 @@ const easeOut = (k: number) => 1 - (1 - Math.min(1, Math.max(0, k))) ** 3;
  * camera cut can reveal a whole field) and pixels retained. Discard entries that went out of view.
  */
 function settledLayer<T>(maxPixels: number, perFrame: number) {
-  const images = new Map<T, { canvas: HTMLCanvasElement; seen: number }>();
+  type Entry = { canvas: HTMLCanvasElement; seen: number; px: number };
+  const images = new Map<T, Entry>();
   let pixels = 0, frame = 0, left = 0, px = 0;
+  function forget(key: T, entry: Entry) {
+    pixels -= entry.canvas.width ** 2;
+    images.delete(key);
+  }
   function clear() { images.clear(); pixels = 0; }
   onMapChange(clear);
   return {
     begin(scale: number) {
-      if (px !== scale) { clear(); px = scale; }
-      else for (const [key, entry] of images) {
-        if (entry.seen === frame) continue;
-        pixels -= entry.canvas.width ** 2;
-        images.delete(key);
-      }
+      // The highlight reel may draw once between live frames. Its corpses have their own identities
+      // and bake scales, so both views can share one pixel budget without evicting each other.
+      for (const [key, entry] of images) if (entry.seen < frame - 1) forget(key, entry);
+      px = scale;
       frame++;
       left = perFrame;
     },
     draw(ctx: CanvasRenderingContext2D, key: T, x: number, y: number, reach: number, paint: (g: CanvasRenderingContext2D) => void, ready?: () => boolean) {
       let entry = images.get(key);
+      // Keep the same image through the brief 3.2% kill zoom. Compare to the original bake to bound drift.
+      if (entry && Math.abs(px - entry.px) > entry.px * 0.05) {
+        forget(key, entry);
+        entry = undefined;
+      }
       if (!entry) {
         const half = Math.ceil(reach * px), area = (half * 2) ** 2;
         if (left <= 0 || half <= 0 || area + pixels > maxPixels || typeof document === 'undefined' || (ready && !ready())) return paint(ctx);
@@ -106,11 +114,11 @@ function settledLayer<T>(maxPixels: number, perFrame: number) {
         if (!g || g === ctx) return paint(ctx);
         g.setTransform(px, 0, 0, px, half - x * px, half - y * px);
         paint(g);
-        entry = { canvas, seen: frame };
+        entry = { canvas, seen: frame, px };
         if (!ready || ready()) { images.set(key, entry); pixels += area; }
       }
       entry.seen = frame;
-      const size = entry.canvas.width / px;
+      const size = entry.canvas.width / entry.px;
       ctx.drawImage(entry.canvas, x - size / 2, y - size / 2, size, size);
     },
   };

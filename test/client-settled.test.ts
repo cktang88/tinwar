@@ -5,17 +5,18 @@ import { TOPPLE_MS } from '../src/client/zombieart.ts';
 
 function recordingCanvas() {
   const blits: HTMLCanvasElement[] = [];
+  const positions: number[][] = [];
   let strokes = 0;
   const context = () => new Proxy({}, { get: () => () => ({ addColorStop() {} }) }) as CanvasRenderingContext2D;
   Object.assign(globalThis, { document: { createElement: () => ({ getContext: context }) } });
   const ctx = new Proxy(context(), {
     get(target, k) {
-      if (k === 'drawImage') return (source: HTMLCanvasElement) => blits.push(source);
+      if (k === 'drawImage') return (source: HTMLCanvasElement, ...args: number[]) => { blits.push(source); positions.push(args); };
       if (k === 'stroke') return () => strokes++;
       return Reflect.get(target, k);
     },
   });
-  return { ctx, blits, strokes: () => strokes };
+  return { ctx, blits, positions, strokes: () => strokes };
 }
 
 test('a settled soldier reuses separate pool and body layers while a fall or a fade stays animated', () => {
@@ -39,6 +40,29 @@ test('a settled soldier reuses separate pool and body layers while a fall or a f
   assert.equal(blits[1], first[1], 'the gun has its own cache');
   drawCorpses(ctx, fallen, CORPSE.lifeMs - 500, 2);
   assert.ok(strokes() > atRest, 'a fade applies to each stroke');
+});
+
+test('the reel and live world reuse their own settled images across a kill zoom without changing world bounds', () => {
+  const live = recordingCanvas(), reel = recordingCanvas();
+  const body: Corpse = { victim: 1, color: '#892233', x: 80, y: 60, map: 'park', gun: 'pistol', angle: 0, born: 0, blast: false, blow: 0.3 };
+  const copy = { ...body };
+  drawCorpses(live.ctx, [body], 2000, 1);
+  drawCorpses(reel.ctx, [copy], 2000, 0.4);
+  drawCorpses(live.ctx, [body], 2016, 1.032);
+  drawCorpses(reel.ctx, [copy], 2034, 0.4);
+  for (const { blits, positions } of [live, reel]) {
+    assert.equal(blits.length, 6);
+    for (const i of [0, 2]) {
+      assert.equal(blits[i + 3], blits[i]);
+      assert.deepEqual(positions[i + 3], positions[i]);
+    }
+  }
+  drawCorpses(live.ctx, [body], 2048, 1.064);
+  assert.notEqual(live.blits[6], live.blits[0], 'cumulative zoom has moved beyond the original bake scale');
+  drawCorpses(live.ctx, [], 2064, 1.064);
+  drawCorpses(live.ctx, [], 2080, 1.064);
+  drawCorpses(live.ctx, [body], 2096, 1.064);
+  assert.notEqual(live.blits[9], live.blits[6], 'an offscreen body was evicted');
 });
 
 test('zombie remains reuse their settled pose and never freeze an incomplete sprite', (t) => {
