@@ -36,6 +36,7 @@ import type { Session } from './state.ts';
 import { buildingSolid, standsUp, coreSolid, crateSolid, createGroundCache, curbSolids, drawGround, drawLooseShadows, drawSolids, FOOT, LIP, wallSolids, type Solid } from './tilt.ts';
 import { drawDust, drawVignette } from './ambience.ts';
 import { moodOf, setMood } from './mood.ts';
+import { lightingActive } from './postfx.ts';
 import { drawNightFx } from './nightfx.ts';
 import { setLightClock } from './lighting.ts';
 import { onMapChange } from './mapscope.ts';
@@ -81,6 +82,17 @@ const solidInView = (v: View, s: Solid) => inView(v, s.x, s.y, s.w + LIP, s.h + 
 const ground = createGroundCache();
 // The ground layer is one map's: a new map (or the menu's attract mode letting go, see attract.ts) frees it rather than holding it till the next bake.
 onMapChange(() => ground.clear());
+// A walls message replaces the array. Reuse the render geometry until the next one, including during replays.
+const wallGeometry = new WeakMap<readonly WallView[], { walls: Solid[]; built: Solid[]; shields: WallView[] }>();
+function wallsOf(source: readonly WallView[]) {
+  let geometry = wallGeometry.get(source);
+  if (!geometry) {
+    const walls = wallSolids(source.filter((w) => !w.out));
+    const built = wallSolids(source.filter((w) => w.built && !w.out));
+    wallGeometry.set(source, geometry = { walls, built, shields: source.filter((w) => w.out) });
+  }
+  return geometry;
+}
 const mapWallKeys = new WeakMap<readonly WallView[], string>();
 export function mapWallsKey(walls: readonly WallView[]): string {
   let key = mapWallKeys.get(walls);
@@ -113,15 +125,17 @@ export function drawWorld(ctx: CanvasRenderingContext2D, f: Frame) {
   const tl = screenToWorld(cam, { x: 0, y: 0 });
   const br = screenToWorld(cam, { x: cam.w, y: cam.h });
   const view: View = { x0: tl.x - CULL_MARGIN, y0: tl.y - CULL_MARGIN, x1: br.x + CULL_MARGIN, y1: br.y + CULL_MARGIN };
+  const themeMap = mapOf(snap.match.map), theme = themeOf(themeMap?.theme);
+  const plan = floorPlanOf(snap.match.map);
   const mood = moodOf(snap.match.map);
   setMood(mood);
-  const dark = easeNight(snap.run, now, mood?.dusk ?? themeOf(mapOf(snap.match.map)?.theme)?.dusk);
+  const dark = easeNight(snap.run, now, mood?.dusk ?? theme?.dusk);
   const siege = snap.run ? [...(snap.buildings ?? []).filter(onPad).map(buildingSolid), coreSolid(snap.run)] : 'static';
-  drawGround(ctx, ground.get(`${snap.match.map}|${mapWallsKey(s.walls)}`, s.worldSize, () => [...curbSolids(s.worldSize), ...wallSolids(s.walls.filter((w) => !w.built))], siege, floorPlanOf(snap.match.map)), view.x0, view.y0, view.x1, view.y1);
+  drawGround(ctx, ground.get(`${snap.match.map}|${mapWallsKey(s.walls)}`, s.worldSize, () => [...curbSolids(s.worldSize), ...wallSolids(s.walls.filter((w) => !w.built))], siege, plan), view.x0, view.y0, view.x1, view.y1);
   // A theme's ground-level animation (water, decks) goes under every wall, shadow and body.
-  { const t0 = themeOf(mapOf(snap.match.map)?.theme), m0 = mapOf(snap.match.map); if (t0?.ground && m0) t0.ground(ctx, now, view, m0); }
+  if (themeMap) theme?.ground?.(ctx, now, view, themeMap);
   // Every doorway's sill, worn passage and doormat (doorwayart.ts), baked per doorway.
-  { const m0 = mapOf(snap.match.map); if (m0) drawDoorwayFloors(ctx, m0, view); }
+  if (themeMap) drawDoorwayFloors(ctx, themeMap, view);
 
   const mine = snap.players.find((p) => p.id === s.myId);
   // The range only: its floor paint, then the reach of the gun you hold (rangeline.ts), measured from where you stand.
@@ -143,40 +157,42 @@ export function drawWorld(ctx: CanvasRenderingContext2D, f: Frame) {
   // What the horde brought down lies on the floor as a charred heap of junk (wrecks.ts); its smoke and embers come in the siege's late pass.
   if (snap.run && wrecks.list.length) drawWrecks(ctx, wrecks.list, view, now, k);
 
-  const crates = snap.crates.map(crateSolid).filter((c) => solidInView(view, c));
-  drawLooseShadows(ctx, [...crates, ...wallSolids(s.walls.filter((w) => w.built && !w.out)).filter((w) => solidInView(view, w))]);
+  const geometry = wallsOf(s.walls);
+  const crates = snap.crates.filter((c) => inView(view, c.x, c.y, c.size + LIP, c.size + LIP + FOOT)).map(crateSolid);
+  drawLooseShadows(ctx, [...crates, ...geometry.built.filter((w) => solidInView(view, w))]);
   drawCasings(ctx, s.particles, now);
   observeMotion(snap, s.myId, now, colorOf);
 
   const alive = snap.players.filter((p) => p.alive && inView(view, p.x - R * 3, p.y - R * 3, R * 6, R * 6));
   const downed = snap.players.filter((p) => p.downed && inView(view, p.x - R * 3, p.y - R * 3, R * 6, R * 6));
   const zombies = snap.zombies ?? [];
+  // Keep the full horde on the animation clock. Only submit nearby bodies, shadows and glows to the canvas.
+  const visibleZombies = zombies.filter(([, , x, y]) => inView(view, x - 120, y - 120, 240, 240));
   drawBodyShadows(ctx, [
     ...alive.filter((p) => !p.hidden).map((p) => ({ x: p.x, y: p.y, r: R })),
-    ...zombies.map(([, kind, x, y]) => ({ x, y, r: ZOMBIES[ZOMBIE_KINDS[kind]].radius })),
+    ...visibleZombies.map(([, kind, x, y]) => ({ x, y, r: ZOMBIES[ZOMBIE_KINDS[kind]].radius })),
   ], k);
 
-  const walls = wallSolids(s.walls.filter((w) => !w.out)).filter((w) => solidInView(view, w));
+  const walls = geometry.walls.filter((w) => solidInView(view, w));
   const standing = (siege === 'static' ? [] : siege).filter((b) => solidInView(view, b));
   drawSolids(ctx, [...curbSolids(s.worldSize).filter((c) => solidInView(view, c)), ...walls, ...standing, ...crates]);
-  const shields = s.walls.filter((w) => w.out && inView(view, w.x, w.y, w.w, w.h));
+  const shields = geometry.shields.filter((w) => inView(view, w.x, w.y, w.w, w.h));
   if (shields.length) drawShields(ctx, shields, now, serverNow(s.snaps, now));
   // Polygon walls, doors and roofs (docs/maps/GEOMETRY.md) come from the map itself; door state comes from the snapshot.
-  const geoMap = mapOf(snap.match.map);
-  const geo: GeoInfo | null = geoMap && (geoMap.polys?.length || geoMap.doors?.length || geoMap.roofs?.length) ? { now, view, dark, map: geoMap } : null;
-  const leaves = geo ? leavesFromViews(geoMap!.doors, snap.doors) : [];
+  const geo: GeoInfo | null = themeMap && (themeMap.polys?.length || themeMap.doors?.length || themeMap.roofs?.length) ? { now, view, dark, map: themeMap } : null;
+  const debug = geo && geoDebug(), shadows = lightingActive();
+  const leaves = geo && (debug || shadows) ? leavesFromViews(geo.map.doors, snap.doors) : [];
   if (geo) {
     drawPolys(ctx, geo);
-    drawDoorwayJambs(ctx, geoMap!, view);
+    drawDoorwayJambs(ctx, geo.map, view);
     drawDoors(ctx, geo, snap.doors);
-    if (geoDebug()) drawGeoDebug(ctx, geo, leaves);
+    if (debug) drawGeoDebug(ctx, geo, leaves);
   }
   // The yard's practical lights and wall fittings (decor.ts): drawn over the walls, under every body.
-  const decor = floorPlanOf(snap.match.map)?.decor;
+  const decor = plan?.decor;
   const fx = { dark, now, reduced: reducedMotion(), alarm: !!snap.run && snap.run.core.hp > 0 && snap.run.core.hp <= snap.run.core.maxHp * 0.35 };
   if (decor) drawFixtures(ctx, decor, view, fx);
   const airClock = snap.airdrop ? serverNow(s.snaps, now) : null;
-  const theme = themeOf(mapOf(snap.match.map)?.theme), themeMap = mapOf(snap.match.map);
   if (theme?.under && themeMap) theme.under(ctx, now, view, themeMap);
   // Ambient life (ambient.ts): critters on the floor and wall tops, drawn under every body; the flyers come after the roofs.
   drawAmbientGround(ctx, { snap, s, now, view, dark });
@@ -201,9 +217,9 @@ export function drawWorld(ctx: CanvasRenderingContext2D, f: Frame) {
   drawCorpses(ctx, s.corpses.filter((c) => inView(view, c.x - R * 3, c.y - R * 3, R * 6, R * 6)), now, k);
   // The horde is drawn before the night shade, so it dims outside the light pools; its eyes shine over the shade.
   const flashes = hitFlashes(s.effects, now);
-  if (zombies.length) drawZombies(ctx, zombies, snap, flashes, now, k);
+  if (zombies.length) drawZombies(ctx, zombies, snap, flashes, now, k, visibleZombies);
   // With the shader pass on, the world so far is handed to it to be lit (shadows, lamps, night); the rest of the frame is its overlay.
-  const lit = lightWorld(ctx, { snap, selfId: s.myId, selfAngle: f.selfAngle, tl, br, dark, now, airLanded: !!snap.airdrop && airClock !== null && airClock >= snap.airdrop.landAt, solids: [...walls, ...standing, ...crates], occluders: geo ? [...polyOccluders(geoMap!, view), ...doorOccluders(leaves, view)] : undefined, decor, fx });
+  const lit = lightWorld(ctx, { snap, selfId: s.myId, selfAngle: f.selfAngle, tl, br, dark, now, airLanded: !!snap.airdrop && airClock !== null && airClock >= snap.airdrop.landAt, solids: shadows ? [...walls, ...standing, ...crates] : [], occluders: shadows && geo ? [...polyOccluders(geo.map, view), ...doorOccluders(leaves, view)] : undefined, decor, fx });
   if (dark > 0) {
     if (!lit) drawNightFx(ctx, tl, br, dark, now, mood);
     if (zombies.length) drawHordeEyes(ctx, dark);
@@ -220,7 +236,7 @@ export function drawWorld(ctx: CanvasRenderingContext2D, f: Frame) {
       buildings: all.filter((b) => standsUp(b) && inView(view, b.cx * ZOM.cell, b.cy * ZOM.cell, ZOM.cell, ZOM.cell)), all, aims: s.turretAims, core: snap.run.core, day, ghost: f.ghost ?? null,
       cursor: day && !f.ghost ? f.cursor ?? null : null, upgrade: day && !f.ghost ? upgradeTarget(snap, s.lastSelf)?.b ?? null : null, squadRings: dark > 0.5 && turretRangesOn(),
       walls: s.walls, crates: snap.crates, now, pxPerUnit: k, scale: cam.scale, reduced: reducedMotion(), dark,
-      floor: all.filter((b) => b.kind === 'vent' && inView(view, b.cx * ZOM.cell - 4 * ZOM.cell, b.cy * ZOM.cell - 4 * ZOM.cell, 9 * ZOM.cell, 9 * ZOM.cell)), zombies,
+      floor: all.filter((b) => b.kind === 'vent' && inView(view, b.cx * ZOM.cell - 4 * ZOM.cell, b.cy * ZOM.cell - 4 * ZOM.cell, 9 * ZOM.cell, 9 * ZOM.cell)), zombies: visibleZombies,
     });
   }
   if (rangeLayout && reach && mine && snap.targets) {
