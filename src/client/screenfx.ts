@@ -65,10 +65,13 @@ export function drawScreenPulse(ctx: CanvasRenderingContext2D, w: number, h: num
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   const age = now - pulse.at;
   if (worldOnCanvas && age < SCREEN.chromaMs) {
-    const d = Math.max(1, SCREEN.chromaPx * pulse.strength * (1 - age / SCREEN.chromaMs) * dpr);
+    // Keep the red pass a single texel copy. A fractional shift filters a full screen of
+    // pixels on the very frames where a hit is already producing particles and flashes.
+    const d = Math.max(1, Math.round(SCREEN.chromaPx * pulse.strength * (1 - age / SCREEN.chromaMs) * dpr));
     scratch ??= document.createElement('canvas');
     if (scratch.width !== pw || scratch.height !== ph) { scratch.width = pw; scratch.height = ph; }
-    const g = scratch.getContext('2d')!;
+    // The world underneath the pulse covers the entire canvas.
+    const g = scratch.getContext('2d', { alpha: false })!;
     g.globalCompositeOperation = 'copy';
     g.drawImage(ctx.canvas, 0, 0);
     // The frame keeps green and blue, the copy keeps red and is laid back over it a few px aside.

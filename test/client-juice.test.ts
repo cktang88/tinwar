@@ -150,6 +150,36 @@ test('when the WebGL pass owns the world, a kill never paints the cleared HUD ca
   assert.ok(fills.every((f) => f.op === 'source-over' && f.alpha <= 0.2), JSON.stringify(fills));
 });
 
+test('the 2D hit pulse copies an opaque channel at whole backing pixels and stops copying as it fades', async () => {
+  const { pulseScreen, drawScreenPulse } = await import('../src/client/screenfx.ts');
+  const previous = globalThis.document;
+  const shifts: number[] = [];
+  const copies: unknown[] = [];
+  const scratch = {
+    width: 0, height: 0,
+    getContext(_type: string, opts: CanvasRenderingContext2DSettings) {
+      assert.equal(opts.alpha, false);
+      return { drawImage(image: unknown) { copies.push(image); }, fillRect() {} };
+    },
+  };
+  const ctx = {
+    canvas: { width: 1200, height: 900 },
+    save() {}, restore() {}, setTransform() {}, fillRect() {},
+    drawImage(img: unknown, x: number) { assert.equal(img, scratch); shifts.push(x); },
+  } as unknown as CanvasRenderingContext2D;
+  Object.assign(globalThis, { document: { createElement: () => scratch } });
+  try {
+    pulseScreen(2000, 1);
+    for (const ms of [0, 60, 100, 131]) drawScreenPulse(ctx, 800, 600, 1.5, 2000 + ms);
+    assert.deepEqual([scratch.width, scratch.height], [1200, 900]);
+    assert.deepEqual(shifts, [4, 2, 1]);
+    assert.deepEqual(copies, [ctx.canvas, ctx.canvas, ctx.canvas]);
+  } finally {
+    if (previous) globalThis.document = previous;
+    else Reflect.deleteProperty(globalThis, 'document');
+  }
+});
+
 test('heartbeat and vignette blits skip the transparent middle without redrawing corners', () => {
   const image = { width: 99, height: 81 } as HTMLCanvasElement;
   const counts = new Uint8Array(image.width * image.height);
