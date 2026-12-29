@@ -100,10 +100,21 @@ export const beatHz = (hpFrac: number): number => 1.1 + 1.3 * Math.max(0, 1 - hp
 
 export const LOW_HP = 0.35;
 
-let rim: { w: number; h: number; image: HTMLCanvasElement } | null = null;
+/** Blit only nonempty borders. Use integer pixel cuts so no pixel is skipped or blended twice. */
+export function drawRim(ctx: CanvasRenderingContext2D, image: HTMLCanvasElement, reachX: number, reachY: number) {
+  const { width: w, height: h } = image;
+  const x = Math.ceil(reachX), y = Math.ceil(reachY);
+  if (2 * x >= w || 2 * y >= h) return ctx.drawImage(image, 0, 0);
+  ctx.drawImage(image, 0, 0, x, h, 0, 0, x, h);
+  ctx.drawImage(image, w - x, 0, x, h, w - x, 0, x, h);
+  ctx.drawImage(image, x, 0, w - 2 * x, y, x, 0, w - 2 * x, y);
+  ctx.drawImage(image, x, h - y, w - 2 * x, y, x, h - y, w - 2 * x, y);
+}
 
-function rimImage(pw: number, ph: number, dpr: number): HTMLCanvasElement {
-  if (rim && rim.w === pw && rim.h === ph) return rim.image;
+let rim: { w: number; h: number; dpr: number; image: HTMLCanvasElement; rx: number; ry: number } | null = null;
+
+function rimImage(pw: number, ph: number, dpr: number) {
+  if (rim && rim.w === pw && rim.h === ph && rim.dpr === dpr) return rim;
   const image = rim?.image ?? document.createElement('canvas');
   image.width = pw;
   image.height = ph;
@@ -121,11 +132,11 @@ function rimImage(pw: number, ph: number, dpr: number): HTMLCanvasElement {
   strip(pw, 0, pw - rx, 0, pw - rx, 0, rx, ph);
   strip(0, 0, 0, ry, 0, 0, pw, ry);
   strip(0, ph, 0, ph - ry, 0, ph - ry, pw, ry);
-  rim = { w: pw, h: ph, image };
-  return image;
+  rim = { w: pw, h: ph, dpr, image, rx, ry };
+  return rim;
 }
 
-/** Low health: the screen's rim throbs fire-ramp orange in time with a heartbeat. Cached strips, one blit. */
+/** Low health: the screen's rim throbs fire-ramp orange in time with a heartbeat. */
 export function drawHeartbeat(ctx: CanvasRenderingContext2D, w: number, h: number, dpr: number, now: number, hpFrac: number): void {
   if (!(hpFrac > 0) || hpFrac > LOW_HP) return;
   const reduced = reducedMotion();
@@ -137,6 +148,7 @@ export function drawHeartbeat(ctx: CanvasRenderingContext2D, w: number, h: numbe
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = Math.min(0.4, alpha);
-  ctx.drawImage(rimImage(pw, ph, dpr), 0, 0);
+  const { image, rx, ry } = rimImage(pw, ph, dpr);
+  drawRim(ctx, image, rx, ry);
   ctx.restore();
 }

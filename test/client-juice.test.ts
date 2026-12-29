@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { HITSTOP, lag, newClock, requestStop, stepClock } from '../src/client/hitstop.ts';
 import { addHit, alphaOf, isBig, NUM, NUM_LIFE_MS, sweepNums, type Num } from '../src/client/dmgnums.ts';
 import { BIT_CAP, BURST_MS, clearHits, emitBit, heightAt, liveBits, onDeath, queueHits, releaseQueued, resetFx, nums, travel } from '../src/client/killfx.ts';
-import { beatHz, flashAt, heartbeat, zoomAt, SCREEN } from '../src/client/screenfx.ts';
+import { beatHz, drawRim, flashAt, heartbeat, zoomAt, SCREEN } from '../src/client/screenfx.ts';
 
 test('hit-stop holds the drawn clock for its length, then catches up to real time', () => {
   const c = newClock(1000);
@@ -148,4 +148,18 @@ test('when the WebGL pass owns the world, a kill never paints the cleared HUD ca
   drawScreenPulse(ctx, 800, 600, 1, 1010, false);
   assert.ok(gl > 0, 'the post pass takes the chromatic pulse');
   assert.ok(fills.every((f) => f.op === 'source-over' && f.alpha <= 0.2), JSON.stringify(fills));
+});
+
+test('heartbeat and vignette blits skip the transparent middle without redrawing corners', () => {
+  const image = { width: 99, height: 81 } as HTMLCanvasElement;
+  const counts = new Uint8Array(image.width * image.height);
+  const ctx = { drawImage(_image: unknown, ...bounds: number[]) {
+    assert.deepEqual(bounds.slice(0, 4), bounds.slice(4));
+    const [x, y, w, h] = bounds as [number, number, number, number];
+    for (let row = y; row < y + h; row++) for (let col = x; col < x + w; col++) counts[row * image.width + col]!++;
+  } } as unknown as CanvasRenderingContext2D;
+  drawRim(ctx, image, 19.6, 8.2);
+  for (let y = 0; y < image.height; y++) for (let x = 0; x < image.width; x++) {
+    assert.equal(counts[y * image.width + x], x < 20 || x >= 79 || y < 9 || y >= 72 ? 1 : 0);
+  }
 });

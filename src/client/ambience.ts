@@ -3,6 +3,7 @@ import type { Snapshot } from '../shared/protocol.ts';
 import type { Point } from './camera.ts';
 import { NIGHT } from './palette.ts';
 import { seeded } from './grain.ts';
+import { drawRim } from './screenfx.ts';
 import { owningVignette, setVignette } from './postfx.ts';
 
 /**
@@ -45,10 +46,7 @@ export function drawVignette(ctx: CanvasRenderingContext2D, w: number, h: number
   }
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   const rx = Math.min(pw * 0.26, 320 * dpr), ry = Math.min(ph * 0.26, 230 * dpr);
-  ctx.drawImage(img, 0, 0, rx, ph, 0, 0, rx, ph);
-  ctx.drawImage(img, pw - rx, 0, rx, ph, pw - rx, 0, rx, ph);
-  ctx.drawImage(img, rx, 0, pw - rx * 2, ry, rx, 0, pw - rx * 2, ry);
-  ctx.drawImage(img, rx, ph - ry, pw - rx * 2, ry, rx, ph - ry, pw - rx * 2, ry);
+  drawRim(ctx, img, rx, ry);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
