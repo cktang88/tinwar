@@ -7,6 +7,7 @@ import { startEffect } from '../../src/client/effects.ts';
 import { scheduleEffects } from '../../src/client/eventclock.ts';
 import { makeCamera } from '../../src/client/camera.ts';
 import { initPostfx, processFrame, fxRenderer, fxState } from '../../src/client/postfx.ts';
+import { setSetting, type EffectsQuality } from '../../src/client/settings.ts';
 import * as quality from '../../src/client/qualityrt.ts';
 import { advanceStage, createStage, replayView } from '../../src/client/replaystage.ts';
 import { serverMs } from '../../src/client/replaybuf.ts';
@@ -17,8 +18,11 @@ const canvas = document.querySelector<HTMLCanvasElement>('#game')!;
 const ctx = canvas.getContext('2d')!;
 const w = canvas.width = innerWidth, h = canvas.height = innerHeight;
 initPostfx(document.querySelector<HTMLCanvasElement>('#fx')!);
+const { world, clip, warmup, myId, quality: requested }: {
+  myId: number; world: AttractWorld; clip: AttractFrame[]; warmup: number; quality: EffectsQuality;
+} = await (await fetch('/clip.json')).json();
+if (requested !== 'auto') setSetting('quality', requested);
 quality.initQuality({ resize() {}, toast() {} });
-const { world, clip, warmup, myId }: { myId: number; world: AttractWorld; clip: AttractFrame[]; warmup: number } = await (await fetch('/clip.json')).json();
 // Particle variation and other cosmetic randomness should repeat along with the simulated actions.
 Math.random = seeded(12345);
 const stage = createStage({ walls: world.walls, worldSize: world.worldSize, mapId: world.map, myId, lastShotAt: new Map(), chat: [], feed: [] } as unknown as Session, clip.map((f) => f.snap));

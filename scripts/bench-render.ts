@@ -8,6 +8,7 @@ import { build } from 'esbuild';
 import { createServer } from 'node:http';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { QUALITY_IDS } from '../src/client/settings.ts';
 import { renderClip } from './lib/render-clip.ts';
 import { MAP_IDS, MAPS, ROTATION, type MapId } from '../src/shared/maps.ts';
 import { openPage } from '../.claude/skills/verify/scripts/lib/browser.ts';
@@ -17,6 +18,10 @@ const [selection = 'causeway', count = '180', w = '1920', h = '1080'] = process.
 const frames = Number(count), width = Number(w), height = Number(h);
 const warmup = 48, seed = Number(process.env.SEED ?? 731);
 const compare = !!process.env.COMPARE_ROOT;
+const quality = process.env.QUALITY ?? 'auto';
+if (!QUALITY_IDS.some((id) => id === quality)) throw Error('Invalid graphics preset');
+const forceFx = process.env.FORCE_FX === '1';
+const pagePath = forceFx ? '/?fx' : '/';
 const repeats = Number(process.env.REPEATS ?? (compare ? 2 : 1));
 const maps = selection === 'rotation' ? ROTATION.TDM : selection === 'all' ? MAP_IDS : selection.split(',') as MapId[];
 if (maps.some((id) => !Object.hasOwn(MAPS, id)) || new Set(maps).size !== maps.length) throw Error('Invalid or repeated map');
@@ -51,7 +56,7 @@ const before = compare ? await bundle(resolve(process.env.COMPARE_ROOT!)) : null
 
 async function measure(files: Map<string, Uint8Array>, payload: string, prefix?: string) {
   const server = createServer((req, res) => {
-    if (req.url === '/') {
+    if (req.url === pagePath) {
       res.setHeader('Content-Type', 'text/html');
       res.end('<!doctype html><link rel="stylesheet" href="/style.css"><canvas id="fx" hidden style="position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none"></canvas><canvas id="game"></canvas><script type="module" src="/scene.js"></script>');
       return;
@@ -67,7 +72,7 @@ async function measure(files: Map<string, Uint8Array>, payload: string, prefix?:
     await new Promise<void>((ready, reject) => server.once('error', reject).listen(0, '127.0.0.1', ready));
     const addr = server.address();
     if (!addr || typeof addr === 'string') throw Error('No listening port');
-    await page.cdp('Page.navigate', { url: `http://127.0.0.1:${addr.port}/` });
+    await page.cdp('Page.navigate', { url: `http://127.0.0.1:${addr.port}${pagePath}` });
     const deadline = Date.now() + Math.max(180_000, (frames + warmup) * 1000);
     let result;
     while (!result && !page.exceptions.length && Date.now() < deadline) {
@@ -100,7 +105,7 @@ function report(label: string, times: typeof totals) {
 
 for (const [index, map] of maps.entries()) {
   const scenario = renderClip(map, seed, width / height, frames + warmup);
-  const payload = JSON.stringify({ ...scenario, warmup });
+  const payload = JSON.stringify({ ...scenario, warmup, quality });
   const times = { before: [] as number[], after: [] as number[] };
   const runs = comparisonRuns(repeats, index, compare);
   for (const { build, run } of runs) {
@@ -108,8 +113,10 @@ for (const [index, map] of maps.entries()) {
     const prefix = process.env.OUT && process.env.OUT + suffix;
     console.log(`${map} ${build} ${run}, seed ${seed}, ${width}×${height}, ${frames} frames`);
     const result = await measure(build === 'before' ? before! : after, payload, prefix);
+    if (quality !== 'auto' && result.preset !== quality) throw Error(`Expected ${quality}, got ${result.preset}`);
+    if (forceFx && result.fx === 'off') throw Error('The requested post-processing pass was unavailable. Check WebGL and the preset.');
     const rates = frameRates(result.intervals);
-    if (prefix) writeFileSync(prefix + '.json', JSON.stringify({ map, build, run, width, height, seed, warmup, ...result }));
+    if (prefix) writeFileSync(prefix + '.json', JSON.stringify({ map, build, run, width, height, seed, warmup, quality, forceFx, ...result }));
     times[build].push(...result.intervals);
     totals[build].push(...result.intervals);
     console.log(`${result.preset}, FX ${result.fx}, scales ${JSON.stringify(result.scales)}, layered ${result.layeredFrames} | ${result.renderer ?? 'no GL'}`);
