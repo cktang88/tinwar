@@ -49,6 +49,11 @@ export const flashAt = (now: number, at = pulse.at, strength = pulse.strength): 
   return age < 0 || age >= SCREEN.flashMs ? 0 : strength * (1 - age / SCREEN.flashMs) ** 2;
 };
 
+/** The channel split needs an opaque world underneath. The later amber wash works on either layer. */
+export function needsScreenCopy(now: number): boolean {
+  return now - pulse.at < SCREEN.chromaMs && flashAt(now) > 0.01;
+}
+
 let scratch: HTMLCanvasElement | null = null;
 
 /** Over the finished world, before the HUD: a lamp-amber wash and a red/cyan split that decays in about 130 ms. */
@@ -64,7 +69,7 @@ export function drawScreenPulse(ctx: CanvasRenderingContext2D, w: number, h: num
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   const age = now - pulse.at;
-  if (worldOnCanvas && age < SCREEN.chromaMs) {
+  if (worldOnCanvas && needsScreenCopy(now)) {
     // Keep the red pass a single texel copy. A fractional shift filters a full screen of
     // pixels on the very frames where a hit is already producing particles and flashes.
     const d = Math.max(1, Math.round(SCREEN.chromaPx * pulse.strength * (1 - age / SCREEN.chromaMs) * dpr));

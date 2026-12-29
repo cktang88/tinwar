@@ -55,7 +55,7 @@ import { flinchOf, noteFlinch } from './flinch.ts';
 import type { EffectSpec } from './eventclock.ts';
 import { createPool } from './particles.ts';
 import { coverServerRounds, drawnRounds, meetBodies, recentShooters, roundLive, roundScene } from './rounds.ts';
-import { bodyColor, drawBackdrop, drawWorld, nightAmount } from './render.ts';
+import { bodyColor, detachScenery, drawBackdrop, drawWorld, nightAmount } from './render.ts';
 import { enterMap } from './mapscope.ts';
 import { drawLightingDev } from './lightdev.ts';
 import { initPostfx, processFrame, pulse as fxPulse } from './postfx.ts';
@@ -769,6 +769,7 @@ function drawFrame(realNow: number) {
   const rt = s ? delight.drawnTime(s.snaps, now, realNow) : 0;
   const interpolated = s && sampleAt(s.snaps.snaps, rt);
   if (!s || !interpolated || !latest) {
+    detachScenery();
     // The menu's own diorama covers the screen, so the world's backdrop is not drawn under it.
     if (state.phase === 'menu' && !menuEl.hidden && (attract.frame(realNow, view) || menuScene.running)) return;
     drawBackdrop(ctx, view.w, view.h, view.dpr, now);

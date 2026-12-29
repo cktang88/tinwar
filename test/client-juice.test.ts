@@ -151,7 +151,7 @@ test('when the WebGL pass owns the world, a kill never paints the cleared HUD ca
 });
 
 test('the 2D hit pulse copies an opaque channel at whole backing pixels and stops copying as it fades', async () => {
-  const { pulseScreen, drawScreenPulse } = await import('../src/client/screenfx.ts');
+  const { pulseScreen, drawScreenPulse, needsScreenCopy } = await import('../src/client/screenfx.ts');
   const previous = globalThis.document;
   const shifts: number[] = [];
   const copies: unknown[] = [];
@@ -170,6 +170,10 @@ test('the 2D hit pulse copies an opaque channel at whole backing pixels and stop
   Object.assign(globalThis, { document: { createElement: () => scratch } });
   try {
     pulseScreen(2000, 1);
+    assert.equal(needsScreenCopy(1999), false);
+    assert.equal(needsScreenCopy(2000), true);
+    assert.equal(needsScreenCopy(2129), true);
+    assert.equal(needsScreenCopy(2130), false);
     for (const ms of [0, 60, 100, 131]) drawScreenPulse(ctx, 800, 600, 1.5, 2000 + ms);
     assert.deepEqual([scratch.width, scratch.height], [1200, 900]);
     assert.deepEqual(shifts, [4, 2, 1]);

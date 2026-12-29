@@ -29,14 +29,15 @@ import { COSMETIC_BY_ID, DEFAULTS } from '../shared/cosmetics.ts';
 import { drawEmoteBubbles, drawEmoteGestures, emoteOf, partyOn } from './emotefx.ts';
 import { chatter, drawChatter } from './chatter.ts';
 import { uiScaleFor } from './uiscale.ts';
-import { reducedMotion } from './screenfx.ts';
+import { needsScreenCopy, reducedMotion } from './screenfx.ts';
+import { createSceneryLayer } from './scenery.ts';
 import { fillIcon, strokeIcon, UI_ICONS } from './icons.ts';
 import { careerImage } from './medals.ts';
 import type { Session } from './state.ts';
 import { buildingSolid, standsUp, coreSolid, crateSolid, createGroundCache, curbSolids, drawGround, drawLooseShadows, drawSolids, FOOT, LIP, wallSolids, type Solid } from './tilt.ts';
 import { drawDust, drawVignette } from './ambience.ts';
 import { moodOf, setMood } from './mood.ts';
-import { lightingActive } from './postfx.ts';
+import { lightingActive, owningVignette } from './postfx.ts';
 import { drawNightFx } from './nightfx.ts';
 import { setLightClock } from './lighting.ts';
 import { onMapChange } from './mapscope.ts';
@@ -117,7 +118,9 @@ function easeNight(run: RunView | undefined, now: number, dusk = 0): number {
 
 // The floor covers this entire buffer. Transparency is needed only on the foreground canvas.
 let environment: CanvasRenderingContext2D | null = null;
-onMapChange(() => { environment = null; });
+const scenery = createSceneryLayer();
+export const detachScenery = scenery.detach;
+onMapChange(() => { detachScenery(); environment = null; });
 function sceneContext(output: CanvasRenderingContext2D, scale: number) {
   if (scale === 1) return output; // A simultaneous highlight replay must not evict the live buffer.
   environment ??= document.createElement('canvas').getContext('2d', { alpha: false });
@@ -251,9 +254,14 @@ export function drawWorld(output: CanvasRenderingContext2D, f: Frame) {
   if (dark > 0 && zombies.length) drawHordeEyes(ctx, dark);
   drawDust(ctx, tl, br, now, dark);
   drawVignette(ctx, cam.w, cam.h, ctx === output ? dpr : dx, 0.36 + 0.2 * dark);
+  // WebGL needs a single upload or its own captured base. Only split plain 2D on the live surface.
+  const layered = ctx !== output && !owningVignette() && scenery.attach(output.canvas, ctx.canvas, cam.w, cam.h);
+  if (!layered) detachScenery(output.canvas);
   if (ctx !== output) {
     output.setTransform(1, 0, 0, 1, 0, 0);
-    output.drawImage(ctx.canvas, 0, 0, output.canvas.width, output.canvas.height);
+    // During a hit, keep the opaque copy for the channel split without tearing down the layer.
+    if (layered && !needsScreenCopy(f.fxNow ?? now)) output.clearRect(0, 0, output.canvas.width, output.canvas.height);
+    else output.drawImage(ctx.canvas, 0, 0, output.canvas.width, output.canvas.height);
     ctx = output;
     k = dpr * cam.scale;
   }
