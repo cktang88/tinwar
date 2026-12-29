@@ -90,7 +90,8 @@ export function drawNightFx(ctx: CanvasRenderingContext2D, tl: Point, br: Point,
   const amb = ambientFor(dark, false, mood);
   const view = { x0: tl.x, y0: tl.y, x1: br.x, y1: br.y };
   const picked = selectLights(lights ?? resolveLights(now), view, MAX_LIGHTS, 0);
-  const g = shade.getContext('2d')!, gg = glow!.getContext('2d')!;
+  // Both layers start with an opaque fill. Keep transparency only for the intermediate fog and mask.
+  const g = shade.getContext('2d', { alpha: false })!, gg = glow!.getContext('2d', { alpha: false })!;
   g.setTransform(1, 0, 0, 1, 0, 0);
   gg.setTransform(1, 0, 0, 1, 0, 0);
   g.globalCompositeOperation = 'source-over';
@@ -103,11 +104,12 @@ export function drawNightFx(ctx: CanvasRenderingContext2D, tl: Point, br: Point,
   gg.fillRect(0, 0, w, h);
   g.globalCompositeOperation = 'lighter';
   gg.globalCompositeOperation = 'lighter';
-  const mk = mask!.getContext('2d')!;
-  mk.setTransform(1, 0, 0, 1, 0, 0);
-  mk.globalCompositeOperation = 'source-over';
-  mk.clearRect(0, 0, w, h);
-  mk.globalCompositeOperation = 'lighter';
+  const mk = amb.fog ? mask!.getContext('2d') : null;
+  if (mk) {
+    mk.setTransform(1, 0, 0, 1, 0, 0);
+    mk.clearRect(0, 0, w, h);
+    mk.globalCompositeOperation = 'lighter';
+  }
   const to = (x: number, y: number): [number, number] => [(x - tl.x) / CELL, (y - tl.y) / CELL];
   // A crowded view (a market full of stalls) would add up to a flat wash, so every light gives a little back as the count climbs.
   const k = amb.gain * 1.25 * Math.min(1, 30 / Math.max(1, picked.length));
@@ -137,15 +139,15 @@ export function drawNightFx(ctx: CanvasRenderingContext2D, tl: Point, br: Point,
       if (l.beam > 0 && amb.shafts > 0.01) shaft(gg, x, y, r * 1.25, l.cone.angle, l.cone.half * 0.8 + 0.04, l.rgb, lv * l.beam * 0.5);
       // The source itself: a small pool, so a lamp is lit even when its cone faces away.
       pool(g, x, y, Math.min(r * 0.35, 40), l.rgb, lv * 0.4 * own);
-      if (amb.fog) wedge(mk, x, y, r, l.cone.angle, l.cone.half * 0.8, [1, 1, 1], Math.min(1, lv * 0.6));
+      if (mk) wedge(mk, x, y, r, l.cone.angle, l.cone.half * 0.8, [1, 1, 1], Math.min(1, lv * 0.6));
     } else {
       pool(g, x, y, r, l.rgb, lv * 1.3);
       pool(gg, x, y, r * 0.85, l.rgb, lv * 0.36);
-      if (amb.fog) pool(mk, x, y, r * 0.9, [1, 1, 1], Math.min(1, lv));
+      if (mk) pool(mk, x, y, r * 0.9, [1, 1, 1], Math.min(1, lv));
     }
   }
   // Fog: a few big soft banks, drifting, lit a little by the pools they sit in.
-  if (amb.fog) {
+  if (amb.fog && mk) {
     const t = now / 1000, [dx, dy] = amb.fog.drift;
     const fc = fogc!.getContext('2d')!;
     fc.setTransform(1, 0, 0, 1, 0, 0);

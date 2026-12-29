@@ -20,7 +20,7 @@ let vignette: { w: number; h: number; strength: number; image: HTMLCanvasElement
 export function drawVignette(ctx: CanvasRenderingContext2D, w: number, h: number, dpr: number, strength: number) {
   // With the shader pass on, the vignette is part of its composite (cheaper, and never doubled).
   if (owningVignette()) { setVignette(strength); return; }
-  const pw = Math.ceil(w * dpr), ph = Math.ceil(h * dpr);
+  const pw = ctx.canvas.width ?? Math.ceil(w * dpr), ph = ctx.canvas.height ?? Math.ceil(h * dpr);
   if (!vignette || vignette.w !== pw || vignette.h !== ph || vignette.strength !== strength) {
     const image = vignette?.image ?? document.createElement('canvas');
     image.width = pw;

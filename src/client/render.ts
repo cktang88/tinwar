@@ -126,7 +126,7 @@ function sceneContext(output: CanvasRenderingContext2D, scale: number) {
   const w = Math.ceil(output.canvas.width * scale), h = Math.ceil(output.canvas.height * scale);
   if (c.width !== w) c.width = w;
   if (c.height !== h) c.height = h;
-  return environment;
+  return environment.isContextLost?.() ? output : environment;
 }
 
 export function drawWorld(output: CanvasRenderingContext2D, f: Frame) {
@@ -241,19 +241,22 @@ export function drawWorld(output: CanvasRenderingContext2D, f: Frame) {
   // With the shader pass on, the world so far is handed to it to be lit (shadows, lamps, night); the rest of the frame is its overlay.
   const lit = lightWorld(ctx, { snap, selfId: s.myId, selfAngle: f.selfAngle, tl, br, dark, now, airLanded: !!snap.airdrop && airClock !== null && airClock >= snap.airdrop.landAt, solids: shadows ? [...walls, ...standing, ...crates] : [], occluders: shadows && geo ? [...polyOccluders(geo.map, view), ...doorOccluders(leaves, view)] : undefined, decor, fx }, output);
   if (dark > 0 && !lit) drawNightFx(ctx, tl, br, dark, now, mood);
-  if (ctx !== output) {
-    // WebGL has already taken the base texture. On a plain canvas, scale the lit environment back once.
-    if (!lit) {
-      output.setTransform(1, 0, 0, 1, 0, 0);
-      output.drawImage(ctx.canvas, 0, 0, output.canvas.width, output.canvas.height);
-    }
+  // In 2D, finish the environment before enlarging it so the edge strips and dust stay in the same
+  // pixel budget. With WebGL the base was already captured and these highlights belong on the overlay.
+  if (lit && ctx !== output) {
     ctx = output;
     k = dpr * cam.scale;
     ctx.setTransform(k, 0, 0, k, dpr * (cam.w / 2 - cam.x * cam.scale), dpr * (cam.h / 2 - cam.y * cam.scale));
   }
   if (dark > 0 && zombies.length) drawHordeEyes(ctx, dark);
   drawDust(ctx, tl, br, now, dark);
-  drawVignette(ctx, cam.w, cam.h, dpr, 0.36 + 0.2 * dark);
+  drawVignette(ctx, cam.w, cam.h, ctx === output ? dpr : dx, 0.36 + 0.2 * dark);
+  if (ctx !== output) {
+    output.setTransform(1, 0, 0, 1, 0, 0);
+    output.drawImage(ctx.canvas, 0, 0, output.canvas.width, output.canvas.height);
+    ctx = output;
+    k = dpr * cam.scale;
+  }
   ctx.setTransform(k, 0, 0, k, dpr * (cam.w / 2 - cam.x * cam.scale), dpr * (cam.h / 2 - cam.y * cam.scale));
   drawRadioOverlay(ctx, now, reducedMotion());
   // Turret ranges and what the siege's guns light (muzzle flashes, lamps, gauges) stand over the night, so they read in the dark.
