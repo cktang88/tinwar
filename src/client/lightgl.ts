@@ -152,14 +152,12 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
       g.disable(g.SCISSOR_TEST);
 
       // 3. Shafts: a radial smear toward the strongest lights, a quarter the size.
+      // Keep the additive blend through both passes. The scene only samples a target if we drew it this frame.
       const shafts = f.ambient.shafts > 0.01 ? f.lights.slice(0, f.tier.shafts) : [];
       const aspect = f.w / f.h;
       if (shafts.length) {
         into(shaftT);
-        g.disable(g.BLEND);
-        g.clearColor(0, 0, 0, 1);
         g.clear(g.COLOR_BUFFER_BIT);
-        g.enable(g.BLEND);
         g.useProgram(shaft.p);
         tex(0, lightT.tex, shaft.u.light);
         g.uniform1f(shaft.u.aspect, aspect);
@@ -171,25 +169,15 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
           g.uniform1f(shaft.u.reach, Math.min(0.9, (l.radius * 1.5) / vh));
           g.drawArrays(g.TRIANGLES, 0, 3);
         }
-      } else {
-        into(shaftT);
-        g.disable(g.BLEND);
-        g.clearColor(0, 0, 0, 1);
-        g.clear(g.COLOR_BUFFER_BIT);
       }
-      g.disable(g.BLEND);
 
       // 3b. Beams: the cones that are meant to be seen, drawn as shafts through the air.
       const beams = f.ambient.shafts > 0.01 ? f.lights.filter((l) => l.beam > 0 && l.cone).sort((a, b) => b.beam * b.level - a.beam * a.level).slice(0, f.tier.beams) : [];
-      into(beamT);
-      g.disable(g.BLEND);
-      g.clearColor(0, 0, 0, 1);
-      g.clear(g.COLOR_BUFFER_BIT);
       if (beams.length) {
+        into(beamT);
+        g.clear(g.COLOR_BUFFER_BIT);
         const bw = beamT.w / vw, bh = beamT.h / vh;
         g.useProgram(beam.p);
-        g.enable(g.BLEND);
-        g.blendFunc(g.ONE, g.ONE);
         g.enable(g.SCISSOR_TEST);
         g.uniform1f(beam.u.time, f.now);
         for (const l of beams) {
@@ -204,8 +192,8 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
           g.drawArrays(g.TRIANGLES, 0, 3);
         }
         g.disable(g.SCISSOR_TEST);
-        g.disable(g.BLEND);
       }
+      g.disable(g.BLEND);
 
       // 4. The lit scene.
       into(sceneT);
@@ -220,7 +208,7 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
       g.uniform3f(scene.u.amb, f.ambient.rgb[0], f.ambient.rgb[1], f.ambient.rgb[2]);
       g.uniform1f(scene.u.gain, f.ambient.gain);
       g.uniform1f(scene.u.ao, f.tier.ao ? f.ambient.ao : 0);
-      g.uniform1f(scene.u.shafts, f.ambient.shafts);
+      g.uniform1f(scene.u.shafts, shafts.length ? f.ambient.shafts : 0);
       g.uniform1f(scene.u.aspect, aspect);
       g.uniform1f(scene.u.time, f.now);
       const wet = f.tier.weather ? f.ambient.wet : 0, rain = f.tier.weather ? f.ambient.rain : 0, fog = f.tier.weather ? f.ambient.fog : null;

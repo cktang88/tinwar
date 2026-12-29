@@ -47,6 +47,9 @@ void main(){
     float c = dot(-d / max(dist, 1.0), cone.xy);
     float cf = smoothstep(cone.z - cone.w, cone.z + cone.w, c);
     att *= mix(1.0, cf, smoothstep(0.02, 0.2, t));
+    // Outside the feathered cone AND the pool at its source, this pixel adds nothing.
+    // Reject it before sampling the mask or marching up to three shadow rays.
+    if (att <= 0.0) discard;
   }
   vec2 uv = p / size;
   vec4 m = texture2D(mask, uv);
@@ -72,6 +75,7 @@ void main(){
         if (dist - travelled < prm.y) break;
         vec2 q = p + d * s + nrm * (off * prm.x * s);
         occ = max(occ, texture2D(mask, q / size).r);
+        if (occ >= 1.0) break;
       }
       lit += 1.0 - clamp(occ * 1.1, 0.0, 1.0);
       cnt += 1.0;
@@ -190,7 +194,8 @@ void main(){
   vec4 o = texture2D(over, uv);
   // Lights add up, so they are tone-mapped to a fixed ceiling (exposure.ts): a mood's gain steepens the curve but never lifts
   // the ceiling, so overlapping lamps saturate to a warm pool instead of burning the floor white or orange.
-  vec3 raw = lightAt(uv) * 2.0 + texture2D(shaft, uv).rgb * shafts;
+  vec3 raw = lightAt(uv) * 2.0;
+  if (shafts > 0.0) raw += texture2D(shaft, uv).rgb * shafts;
   ${GLSL_TONE}
   float occ = 0.0;
   vec4 m = texture2D(mask, uv);
