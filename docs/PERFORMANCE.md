@@ -13,6 +13,16 @@ The comparison below uses `ebc3504` and `58c2d73` in headless Chromium 156 on a 
 
 Each cell pools two 120-frame runs per build. Plaza ran old, new, new, old. Causeway ran new, old, old, new. The host varied substantially, especially on Causeway where the two baseline runs averaged 9.46 and 18.28 FPS. The two optimized runs averaged 16.55 and 17.14 FPS. These samples fell short of doubling average FPS and tripling the slowest tenth. Measure again on physical GPUs and the devices of interest before extrapolating.
 
+### Remaining cost
+
+On Plaza the average interval fell from 86.7 to 55.1 ms. Doubling the baseline rate would require 43.4 ms. The slowest tenth still averaged 88.2 ms against a 41.0 ms target. On Causeway those remaining budgets are 40.1 ms average and 56.0 ms for the slowest tenth, compared with measured intervals of 59.4 and 84.1 ms.
+
+A separate 3840 × 2160 Causeway run used 100 frames per build and compared `ebc3504` with `d7a6e3b`. Average FPS rose from 3.64 to 6.97 (1.92×). The slowest tenth rose from 2.25 to 4.96 FPS (2.21×). Both absolute rates are too slow for comfortable play. This single pair is a stress test on the software renderer.
+
+In follow-up trials, giving the browser compositor a separate scenery canvas at 1440p produced 11.39 FPS, within the 10.98 to 12.22 FPS range of the two regular runs. Reducing 4K backgrounds further to 1.2 million pixels produced 6.25 FPS. A repeat of the untouched baseline immediately afterwards reached 6.41 FPS, illustrating how much the host varied. Neither experiment demonstrated a clear benefit, so both were dropped.
+
+For a hardware investigation, start with a Chrome Performance trace of a live fight and compare the main thread, raster workers and GPU track on the slowest frames. Check whether texture uploads and the final full-resolution composite dominate before moving more drawing to WebGPU. If uploads dominate, an atlas of persistent sprites drawn in batches on the GPU can avoid re-uploading a whole screen of unchanged artwork. If the simulation dominates, time it separately with `scripts/bench-tick.ts`. The renderer replay cannot measure a server optimization.
+
 ## Reproduce a comparison
 
 This example runs from the current checkout with Node 24. Point `CHROME` to Chrome or Chromium.
