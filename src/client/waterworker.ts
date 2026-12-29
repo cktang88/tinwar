@@ -22,6 +22,7 @@ worker.onmessage = ({ data: { key, tx, ty, init } }) => {
   pixels.data.fill(0);
   const wet = paintWaterTile(prep, tx, ty, pixels.data);
   if (wet) g.putImageData(pixels, 0, 0);
+  if (g.isContextLost?.()) throw new Error('water canvas lost');
   const image = wet && canvas.transferToImageBitmap();
   const transfer: Transferable[] = image ? [image] : [];
   if (field) transfer.push(field.buffer);

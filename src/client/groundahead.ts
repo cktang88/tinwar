@@ -10,7 +10,7 @@ import { mapSolids, offerGround, prepareGround, type GroundPrep } from './tilt.t
  * page nothing but taking the finished bitmap; elsewhere, or if the worker fails, it falls back to baking on the page in slices
  * of a few ms a frame (tilt.ts `prepareGround`, bakeslice.ts). Either way the renderer's ground cache takes the finished layer.
  */
-export type GroundWorkerLike = { postMessage(m: ToGround): void; terminate(): void; onmessage: ((e: { data: FromGround }) => void) | null; onerror: ((e: unknown) => void) | null };
+export type GroundWorkerLike = { postMessage(m: ToGround): void; terminate(): void; onmessage: ((e: { data: FromGround }) => void) | null; onerror: ((e: unknown) => void) | null; onmessageerror?: ((e: unknown) => void) | null };
 export type AheadPrep = GroundPrep & { readonly via: 'worker' | 'slices'; readonly workerMs: number | null };
 
 const offscreen2d = (): boolean => {
@@ -54,7 +54,7 @@ export function createGroundAhead(d: GroundAheadDeps = {}) {
         if (receive) receive(data);
         else if (data.t === 'baked') data.image.close?.(); // a result queued just before cancellation or shutdown
       };
-      active.onerror = () => { if (worker === active) broken(); };
+      active.onerror = active.onmessageerror = () => { if (worker === active) broken(); };
     }
     return worker;
   };

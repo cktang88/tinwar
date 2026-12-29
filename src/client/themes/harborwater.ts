@@ -671,6 +671,7 @@ export function drawWater(ctx: CanvasRenderingContext2D, now: number, view: { x0
     try { ok = drawGL(ctx, now, view, prep, lights); } catch { glFailed = true; ok = false; }
   }
   if (!ok) drawPlain(ctx, now, view, prep, lights);
+  else if (baker || job || tiles.size) resetTiles();
   const ms = performance.now() - t0;
   waterStats.mode = ok ? 'gl' : '2d';
   waterStats.ms = waterStats.ms * 0.95 + ms * 0.05;
@@ -684,5 +685,5 @@ export function drawWater(ctx: CanvasRenderingContext2D, now: number, view: { x0
 }
 
 /** For tests and the frame-time probe: resets the module's GL state. */
-export function resetWater(): void { resetTiles(); failed = false; gl = null; glFailed = false; glMap = ''; tier = 0; preps.clear(); }
+export function resetWater(): void { resetTiles(); failed = false; if (gl) freeGL(gl); gl = null; glFailed = false; glMap = ''; tier = 0; preps.clear(); }
 export { calm };

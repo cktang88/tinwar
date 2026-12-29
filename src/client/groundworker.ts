@@ -58,6 +58,7 @@ scope.onmessage = async (e) => {
     groundTransform(g);
     const plan = floorPlanOf(m.map);
     paintStaticGround(g as unknown as CanvasRenderingContext2D, m.size, mapSolids(m.size, m.walls), plan);
+    if (g.isContextLost?.()) throw new Error('ground canvas lost');
     const image = c.transferToImageBitmap();
     scope.postMessage({ t: 'baked', id: m.id, image, ms: performance.now() - t0, ...(plan && { plan: portablePlan(plan) }) }, [image]);
   } catch (err) {

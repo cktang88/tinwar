@@ -86,6 +86,11 @@ test('without a 2D OffscreenCanvas, or when the worker fails, the ground bakes o
   const fallback = createGroundAhead({ spawn: () => blocked, sliced }).prepare(peekWorld({ seed: 1, map: 'plaza', bots: 8 }));
   assert.equal(fallback.via, 'slices');
   assert.equal(blocked.terminated, true);
+  const unreadable = fakeWorker();
+  const waiting = createGroundAhead({ spawn: () => unreadable, sliced }).prepare(peekWorld({ seed: 1, map: 'plaza', bots: 8 }));
+  unreadable.onmessageerror?.(new Error('failed to receive bitmap'));
+  assert.equal(waiting.via, 'slices');
+  assert.equal(unreadable.terminated, true);
 });
 
 test('the worker\'s floor plan comes back with its bitmap, so the page never plans a big map\'s decor in a frame', async () => {
