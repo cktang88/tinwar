@@ -252,7 +252,7 @@ export function drawHud(ctx: CanvasRenderingContext2D, dpr: number, screenCam: C
   drawHurtArcs(hud);
   const boardBottom = P && F ? (F.board ? drawBoardChip(hud, P, fullBoard) : P.board.y + P.board.h) : drawLeaderboard(hud, compact, fullBoard);
   const mapSize = P && F ? (F.minimapOpen ? P.minimapOpen.w : P.minimap.w) - 16 : compact ? 96 : 160;
-  drawMinimap(hud, mapSize);
+  drawMinimap(hud, mapSize, dpr * k);
   noteRightRoom(hud, boardBottom, mapSize);
   const below = P && F ? drawPhoneTop(hud, P, F) : drawPill(hud, compact);
   // On a phone on its side the feed keeps a line or two under the top-right row (hidden while the board is open over it), and
@@ -1022,7 +1022,53 @@ function fadePanel({ ctx, snap, cam, dt }: Hud, id: PanelId, x: number, y: numbe
 const PING_WAVE_MS = 700;
 const DIAMOND_R = 5;
 
-function drawMinimap(hud: Hud, size: number) {
+type MinimapWalls = { walls: Session['walls']; x: number; y: number; size: number; k: number; px: number; alpha: number; image: HTMLCanvasElement };
+let minimapWalls: MinimapWalls | null = null;
+
+/** Wall packets replace the array. Keep one transparent layer, aligned to the HUD's backing pixels so thin polygons stay crisp. */
+function drawMinimapWalls(ctx: CanvasRenderingContext2D, walls: Session['walls'], x: number, y: number, size: number, k: number, px: number, alpha: number) {
+  if (!walls.length) return;
+  // Each wall overlaps the ones below at the panel's opacity. During a fade draw them directly at the changing alpha.
+  const side = Math.ceil((size + 4) * px) + 2;
+  if ((alpha !== PANEL_ALPHA.rest && alpha !== PANEL_ALPHA.covering) || typeof document === 'undefined' || side > 2048) {
+    return paintMinimapWalls(ctx, walls, x, y, k);
+  }
+  // Include the 1.5 HUD-unit minimum width of edge walls, even on a fractional device pixel.
+  const left = Math.floor((x - 2) * px), top = Math.floor((y - 2) * px);
+  let layer = minimapWalls;
+  if (!layer || layer.walls !== walls || layer.x !== x || layer.y !== y || layer.size !== size || layer.k !== k || layer.px !== px || layer.alpha !== alpha) {
+    const image = document.createElement('canvas');
+    image.width = image.height = side;
+    const g = image.getContext('2d');
+    if (!g || g === ctx) return paintMinimapWalls(ctx, walls, x, y, k);
+    g.setTransform(px, 0, 0, px, -left, -top);
+    g.globalAlpha = alpha;
+    paintMinimapWalls(g, walls, x, y, k);
+    layer = { walls, x, y, size, k, px, alpha, image };
+    minimapWalls = layer;
+  }
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.drawImage(layer.image, left, top);
+  ctx.restore();
+}
+
+function paintMinimapWalls(ctx: CanvasRenderingContext2D, walls: Session['walls'], x: number, y: number, k: number) {
+  for (const wall of walls) {
+    ctx.fillStyle = wall.built ? MINIMAP.built : MINIMAP.block;
+    if (wall.pts) {
+      ctx.beginPath();
+      for (let i = 0; i < wall.pts.length; i += 2) (i ? ctx.lineTo : ctx.moveTo).call(ctx, x + wall.pts[i]! * k, y + wall.pts[i + 1]! * k);
+      ctx.closePath();
+      ctx.fill();
+      continue;
+    }
+    ctx.fillRect(x + wall.x * k, y + wall.y * k, Math.max(1.5, wall.w * k), Math.max(1.5, wall.h * k));
+  }
+}
+
+function drawMinimap(hud: Hud, size: number, px: number) {
   const { ctx, w, h, snap, s, me, now } = hud;
   const k = size / s.worldSize;
   const pad = 8;
@@ -1038,17 +1084,7 @@ function drawMinimap(hud: Hud, size: number) {
     text(ctx, `ON ENEMY RADAR · ${snap.self.tagged}s`, x0 + (size + pad * 2) / 2, py + ph / 2 + 1, TYPE.micro, RADAR_TAG, 'center', 800);
   }
   const x = x0 + pad, y = y0 + pad;
-  for (const wall of s.walls) {
-    ctx.fillStyle = wall.built ? MINIMAP.built : MINIMAP.block;
-    if (wall.pts) {
-      ctx.beginPath();
-      for (let i = 0; i < wall.pts.length; i += 2) (i ? ctx.lineTo : ctx.moveTo).call(ctx, x + wall.pts[i]! * k, y + wall.pts[i + 1]! * k);
-      ctx.closePath();
-      ctx.fill();
-      continue;
-    }
-    ctx.fillRect(x + wall.x * k, y + wall.y * k, Math.max(1.5, wall.w * k), Math.max(1.5, wall.h * k));
-  }
+  drawMinimapWalls(ctx, s.walls, x, y, size, k, px, base);
   for (const z of snap.zones) {
     const zr = Math.max(4, z.r * k), zx = x + z.x * k, zy = y + z.y * k;
     ctx.beginPath();

@@ -107,7 +107,7 @@ test('a HUD panel fades toward see-through while a player is under it, and back 
 type Drawn = { text: string; color: unknown; font?: unknown };
 
 /** Draws the HUD into a recording context and returns every filled string with its fill color. */
-function hudTexts(frame: Snapshot, session: Partial<Session> = {}, now = 1000): Drawn[] {
+function hudTexts(frame: Snapshot, session: Partial<Session> = {}, now = 1000, dpr = 1): Drawn[] {
   const drawn: Drawn[] = [];
   const ctx = new Proxy({} as Record<string | symbol, unknown>, {
     get(target, prop) {
@@ -121,9 +121,34 @@ function hudTexts(frame: Snapshot, session: Partial<Session> = {}, now = 1000): 
   }) as unknown as CanvasRenderingContext2D;
   Object.assign(globalThis, { Path2D: class {} });
   const s = { myId: 1, worldSize: 3000, walls: [], lastSelf: { x: 100, y: 0 }, feedback: NO_FEEDBACK, moments: NO_MOMENTS, feed: [], snaps: EMPTY_BUFFER, ...session } as unknown as Session;
-  drawHud(ctx, 1, makeCamera(s.lastSelf, 1280, 800, WORLD.viewRadius), frame, s, now, { x: 0, y: 0 }, null);
+  drawHud(ctx, dpr, makeCamera(s.lastSelf, 1280, 800, WORLD.viewRadius), frame, s, now, { x: 0, y: 0 }, null);
   return drawn;
 }
+
+test('the minimap reuses wall ink until a new wall packet, device scale or world size', (t) => {
+  const previous = globalThis.document;
+  t.after(() => { Object.assign(globalThis, { document: previous }); });
+  const fills: string[] = [];
+  const g = {
+    fillStyle: '', globalAlpha: 0, setTransform() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {},
+    fill() { fills.push(this.fillStyle); }, fillRect() { fills.push(this.fillStyle); },
+  };
+  Object.assign(globalThis, { document: { createElement: () => ({ getContext: () => g }) } });
+  const walls: Session['walls'] = [
+    { x: 0, y: 0, w: 20, h: 20, built: false, material: 'concrete', pts: [0, 0, 20, 0, 20, 20] },
+    { x: 200, y: 140, w: 60, h: 50, built: true },
+  ];
+  hudTexts(snap(), { walls }, 1000);
+  hudTexts(snap(), { walls }, 1016);
+  assert.deepEqual(fills, ['#454a53', '#6a7da6'], 'polygon and built wall painted once');
+  assert.equal(g.globalAlpha, PANEL_ALPHA.rest);
+  hudTexts(snap(), { walls }, 1032, 1.25);
+  assert.equal(fills.length, 4);
+  hudTexts(snap(), { walls, worldSize: 6000 }, 1048, 1.25);
+  assert.equal(fills.length, 6);
+  hudTexts(snap(), { walls: walls.slice(1), worldSize: 6000 }, 1064, 1.25);
+  assert.equal(fills.length, 7);
+});
 
 test('the kill feed spells out an evolved gun in its accent color and keeps the icon for a class gun', () => {
   const line = (weapon: string) => ({ ...kill({ weapon }), at: 1000 });
