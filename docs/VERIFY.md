@@ -1,5 +1,7 @@
 # Verify
 
+Use Node 22 for the golden replay, matching the Docker image. On Linux the same checkout produced the documented digest with Node 22.24.0 and a different digest with Node 24.22.3. Keep the runtime fixed across simulation comparisons.
+
 ```bash
 npx tsc --noEmit
 npm test
