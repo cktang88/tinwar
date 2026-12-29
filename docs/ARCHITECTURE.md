@@ -47,6 +47,8 @@
 
 ## Performance
 
+See [Client rendering performance](PERFORMANCE.md) for the seeded browser benchmark, adaptive resolution, shader passes, caches and worker fallbacks.
+
 `node scripts/bench-tick.ts [mode] [maps] [humans] [players] [seconds]` runs a full room in one process the way `room.ts` ticks it and prints ms per tick split into bot think, step, snapshot build and encode, with snapshot bytes per player. The October 2026 pass, 1 person and 17 bots on airbase, wasteland and embassy (4-core box, other loads running, so medians):
 
 - **Step**: about 1.1 to 0.7 ms a tick. Swing doors read their shut leaves from a cache (built once per door, with a box to skip far bodies), and who is alive or walking is read once for all doors. `coverRects` and `solidRects` are kept per world and handed out again while walls, crates, barrels, props and buildings are unchanged, rather than a fresh 150 to 700-wall copy for every player's move. `w.walls` keeps its array while no wall expires. A rewound shot uses the walls array its history frames share, rather than a deduplicated copy.

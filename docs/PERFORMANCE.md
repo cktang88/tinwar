@@ -1,0 +1,46 @@
+# Client rendering performance
+
+Use the seeded replay to compare renderers, then check a real match. Use the same browser, graphics settings, viewport and machine. Close other CPU-intensive work first. A headless browser using software rasterization can have very different bottlenecks from a laptop or phone with hardware acceleration.
+
+## Reproduce a comparison
+
+This example runs from the current checkout with Node 24. Point `CHROME` to Chrome or Chromium.
+
+```sh
+export CHROME=/path/to/chrome
+npm ci
+npm run build
+git worktree add --detach ../tinwar-before ebc3504
+(cd ../tinwar-before && npm ci && npm run build)
+for build in before after after before; do
+  root=.
+  if [ "$build" = before ]; then root=../tinwar-before; fi
+  CLIENT_ROOT="$root" OUT="/tmp/$build-$(date +%s)" node scripts/bench-render.ts causeway 120 1920 1080
+done
+```
+
+- The harness generates the same 18-bot TDM clip in Node for each invocation. The default seed is 731. Set `SEED` to try another fight. Each animation frame advances one simulation tick. The camera, events and actor positions follow the clip regardless of how long frames take.
+- `CLIENT_ROOT` selects the renderer and built workers. Run the same harness for both builds. A fresh browser profile starts with Auto, at device pixel ratio 1. `SOFTWARE=1` explicitly disables GPU acceleration in this harness.
+- 48 frames warm the renderer. The next 120 intervals between animation callbacks are the sample. `OUT` saves raw intervals in milliseconds and a screenshot taken after timing. Inspect the final scale and FX mode alongside FPS. Display refresh can cap both builds.
+- Average FPS is 1000 divided by mean frame time. For **slowest 10% FPS**, sort intervals longest first, keep the first `ceil(N / 10)` and apply the same calculation. A 200 ms hitch counts in full. To combine equal-length runs, pool intervals before calculating both numbers.
+- The clip exercises the browser world renderer. It excludes networking, server timing, live prediction, the HUD and user input. The first ground bake is outside the sample. Verify those separately using a live server.
+
+## Live play
+
+Follow [Verify](VERIFY.md) to launch an isolated server. For a specific map set `SKIRMISH_MAP=causeway` when launching. During the run use
+
+```sh
+node .claude/skills/verify/scripts/frametime.ts "$RUN" 20 1920 1080
+PROFILE=/tmp/tinwar.cpuprofile DPR=3 node .claude/skills/verify/scripts/frametime.ts "$RUN" 15 852 393
+```
+
+This counts real animation intervals with the HUD and network active. The separate CPU time only covers the synchronous frame callback. Compare maps, visible player counts and graphics settings before attributing a difference to a code change. CPU profiling itself adds overhead.
+
+## What changed
+
+- In Auto, sustained slow frames reduce the width and height of the environment to 80%, 62.5% or 50%, subject to a 450,000 pixel floor. Screens of 600,000 pixels or fewer stay at full resolution. The controller ignores isolated stalls, resets after visibility changes and tries to recover after sustained headroom. Choosing a fixed graphics preset or an explicit resolution cap disables this adjustment.
+- Scenery, structures, zombies and their lighting can look softer while Auto scales down. Player characters, bullets, nameplates, the crosshair and HUD keep the selected display resolution. Camera and input coordinates stay in CSS pixels. The full-screen killcam uses the current scenery scale.
+- The WebGL renderer skips fully blocked rays and pixels outside light cones. It shares occlusion, fog and puddle calculations at the light buffer resolution and avoids inactive shaft passes. Lighting and bloom scale with the scenery while the final composite stays at display resolution.
+- Static minimap ink, long walls and settled bodies reuse cached images. Wall and body caches have pixel budgets. Offscreen horde actors continue to animate without submitting their artwork. Siege construction repairs only the affected ground and shadow region.
+- Ground and water workers bake expensive artwork away from the page where supported. A sliced fallback handles unavailable workers and failed transfers. Late bitmaps are closed on cancellation.
+- The experiments followed [MDN's Canvas optimization guidance](https://developer.mozilla.org/en-US/docs/Web/API/Canvas_API/Tutorial/Optimizing_canvas) on opaque surfaces, layered drawing and pre-rendering, and [WebGL best practices](https://developer.mozilla.org/en-US/docs/Web/API/WebGL_API/WebGL_best_practices) on smaller buffers and avoiding synchronous readback. A trial WebAssembly SIMD composite needed pixel readback and upload. It took longer than the browser's own Canvas blend operations, so the game keeps those operations on the canvas.
