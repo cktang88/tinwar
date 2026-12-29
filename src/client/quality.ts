@@ -184,22 +184,27 @@ export const scaled = (n: number, mul: number): number => Math.max(0, Math.round
  */
 export function createSceneScale() {
   const steps = [1, 0.8, 0.625, 0.5];
-  let tier = 0, count = 0, slow = 0, verySlow = 0, fastMs = 0;
+  let tier = 0, count = 0, slow = 0, verySlow = 0, fastMs = 0, pacedMs = 0;
   const clear = () => { count = slow = verySlow = 0; };
   return {
-    reset() { tier = 0; fastMs = 0; clear(); },
+    reset() { tier = 0; fastMs = pacedMs = 0; clear(); },
     push(ms: number) {
-      if (!(ms > 0 && ms < 1000)) { fastMs = 0; clear(); return; }
+      if (!(ms > 0 && ms < 1000)) { fastMs = pacedMs = 0; clear(); return; }
       if (ms > 36) slow++;
       if (ms > 60) verySlow++;
-      fastMs = ms < 19 ? fastMs + ms : 0;
-      if (fastMs >= 4000) {
+      // Occasional missed refreshes only set recovery back a little. A sustained 30 Hz cap also
+      // deserves a chance to recover, but probe less often in case this really is all the GPU can do.
+      fastMs = ms < 24 ? fastMs + ms : Math.max(0, fastMs - 250);
+      pacedMs = Math.abs(ms - 33.33) < 3 ? pacedMs + ms : Math.max(0, pacedMs - 500);
+      if (fastMs >= 4000 || pacedMs >= 12_000) {
         tier = Math.max(0, tier - 1);
-        fastMs = 0;
+        fastMs = pacedMs = 0;
         clear();
       } else if (++count >= 12) {
-        if (verySlow >= 8) tier = steps.length - 1;
-        else if (slow >= 6) tier = Math.min(steps.length - 1, tier + 1);
+        if (slow >= 6) {
+          tier = verySlow >= 8 ? steps.length - 1 : Math.min(steps.length - 1, tier + 1);
+          fastMs = pacedMs = 0;
+        }
         clear();
       }
     },

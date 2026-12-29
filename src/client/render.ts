@@ -119,7 +119,7 @@ function easeNight(run: RunView | undefined, now: number, dusk = 0): number {
 let environment: CanvasRenderingContext2D | null = null;
 onMapChange(() => { environment = null; });
 function sceneContext(output: CanvasRenderingContext2D, scale: number) {
-  if (scale === 1) { environment = null; return output; }
+  if (scale === 1) return output; // A simultaneous highlight replay must not evict the live buffer.
   environment ??= document.createElement('canvas').getContext('2d', { alpha: false });
   if (!environment) return output;
   const c = environment.canvas;
@@ -136,9 +136,11 @@ export function drawWorld(output: CanvasRenderingContext2D, f: Frame) {
   setLightClock(now);
   const scale = f.sceneScale ?? 1;
   let ctx = sceneContext(output, scale);
-  const ratio = ctx === output ? dpr : dpr * scale;
-  let k = ratio * cam.scale;
-  ctx.setTransform(k, 0, 0, k, ratio * (cam.w / 2 - cam.x * cam.scale), ratio * (cam.h / 2 - cam.y * cam.scale));
+  // Both compositors sample the entire texture. Use its rounded dimensions for an exact match on odd screens.
+  const dx = ctx === output ? dpr : dpr * ctx.canvas.width / output.canvas.width;
+  const dy = ctx === output ? dpr : dpr * ctx.canvas.height / output.canvas.height;
+  let k = dx * cam.scale;
+  ctx.setTransform(k, 0, 0, dy * cam.scale, dx * (cam.w / 2 - cam.x * cam.scale), dy * (cam.h / 2 - cam.y * cam.scale));
   const tl = screenToWorld(cam, { x: 0, y: 0 });
   const br = screenToWorld(cam, { x: cam.w, y: cam.h });
   const view: View = { x0: tl.x - CULL_MARGIN, y0: tl.y - CULL_MARGIN, x1: br.x + CULL_MARGIN, y1: br.y + CULL_MARGIN };
@@ -234,7 +236,8 @@ export function drawWorld(output: CanvasRenderingContext2D, f: Frame) {
   drawCorpses(ctx, s.corpses.filter((c) => inView(view, c.x - R * 3, c.y - R * 3, R * 6, R * 6)), now, k);
   // The horde is drawn before the night shade, so it dims outside the light pools; its eyes shine over the shade.
   const flashes = hitFlashes(s.effects, now);
-  if (zombies.length) drawZombies(ctx, zombies, snap, flashes, now, k, visibleZombies);
+  // Live zombies and their remains share one sprite cache. Bake both at the foreground scale even on a smaller base.
+  if (zombies.length) drawZombies(ctx, zombies, snap, flashes, now, dpr * cam.scale, visibleZombies);
   // With the shader pass on, the world so far is handed to it to be lit (shadows, lamps, night); the rest of the frame is its overlay.
   const lit = lightWorld(ctx, { snap, selfId: s.myId, selfAngle: f.selfAngle, tl, br, dark, now, airLanded: !!snap.airdrop && airClock !== null && airClock >= snap.airdrop.landAt, solids: shadows ? [...walls, ...standing, ...crates] : [], occluders: shadows && geo ? [...polyOccluders(geo.map, view), ...doorOccluders(leaves, view)] : undefined, decor, fx }, output);
   if (dark > 0 && !lit) drawNightFx(ctx, tl, br, dark, now, mood);
@@ -242,7 +245,7 @@ export function drawWorld(output: CanvasRenderingContext2D, f: Frame) {
     // WebGL has already taken the base texture. On a plain canvas, scale the lit environment back once.
     if (!lit) {
       output.setTransform(1, 0, 0, 1, 0, 0);
-      output.drawImage(ctx.canvas, 0, 0, ctx.canvas.width / scale, ctx.canvas.height / scale);
+      output.drawImage(ctx.canvas, 0, 0, output.canvas.width, output.canvas.height);
     }
     ctx = output;
     k = dpr * cam.scale;

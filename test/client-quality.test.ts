@@ -161,3 +161,12 @@ test('Auto scales only sustained slow scenes, leaves small screens alone and rec
   scene.reset();
   assert.equal(scene.scale(pixels), 1);
 });
+
+test('Auto eventually recovers on paced displays and tolerates an occasional dropped frame', () => {
+  for (const ms of [1000 / 30, 1000 / 45, 1000 / 60]) {
+    const scene = createSceneScale();
+    for (let i = 0; i < 12; i++) scene.push(70);
+    for (let i = 1; i <= 15000 / ms; i++) scene.push(i % 120 ? ms : 50);
+    assert.ok(scene.scale(2_000_000) > 0.5);
+  }
+});
