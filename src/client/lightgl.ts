@@ -1,5 +1,5 @@
 import { maskTriangles, type Ambient, type Occluder, type ResolvedLight, type Shock, type Tier, type ViewRect } from './lighting.ts';
-import { BEAM_FRAG, FULL_VERT, LIGHT_FRAG, MASK_FRAG, MASK_VERT, SCENE_FRAG, SHAFT_FRAG } from './lightshaders.ts';
+import { BEAM_FRAG, FULL_VERT, LIGHT_FRAG, MASK_FRAG, MASK_VERT, SCENE_FRAG, SHAFT_FRAG, SURFACE_FRAG } from './lightshaders.ts';
 
 /**
  * The GL half of the lighting pass: builds the occluder mask, draws every light into a half-res buffer with soft shadows,
@@ -70,17 +70,18 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
   const light = compile(g, FULL_VERT, LIGHT_FRAG, ['mask', 'size', 'L', 'col', 'cone', 'prm', 'rays']);
   const shaft = compile(g, FULL_VERT, SHAFT_FRAG, ['light', 'lc', 'col', 'k', 'reach', 'aspect', 'time']);
   const beam = compile(g, FULL_VERT, BEAM_FRAG, ['L', 'col', 'dirw', 'time', 'seed']);
-  const scene = compile(g, FULL_VERT, SCENE_FRAG, ['base', 'over', 'light', 'mask', 'shaft', 'beam', 'ltexel', 'amb', 'gain', 'ao', 'shafts', 'aspect', 'time', 'nshock', 'sk', 'sp', 'vw', 'fogc', 'fogp', 'wx']);
+  const surface = compile(g, FULL_VERT, SURFACE_FRAG, ['mask', 'ltexel', 'vw', 'fogp', 'activeFx', 'time']);
+  const scene = compile(g, FULL_VERT, SCENE_FRAG, ['base', 'over', 'light', 'mask', 'shaft', 'beam', 'ltexel', 'amb', 'gain', 'ao', 'shafts', 'aspect', 'time', 'nshock', 'sk', 'sp', 'vw', 'fogc', 'wx']);
   const tri = g.createBuffer()!;
   g.bindBuffer(g.ARRAY_BUFFER, tri);
   g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), g.STATIC_DRAW);
   const rects = g.createBuffer()!;
   let sized = '';
-  let maskT: Target, lightT: Target, shaftT: Target, beamT: Target, sceneT: Target;
+  let maskT: Target, surfaceT: Target, lightT: Target, shaftT: Target, beamT: Target, sceneT: Target;
   let last = { lights: 0, shadowed: 0, rects: 0, w: 0, h: 0 };
   const sk = new Float32Array(16), sp = new Float32Array(16);
 
-  const free = () => { for (const t of [maskT, lightT, shaftT, beamT, sceneT]) { g.deleteTexture(t.tex); g.deleteFramebuffer(t.fbo); } };
+  const free = () => { for (const t of [maskT, surfaceT, lightT, shaftT, beamT, sceneT]) { g.deleteTexture(t.tex); g.deleteFramebuffer(t.fbo); } };
   const resize = (w: number, h: number) => {
     const key = `${w}x${h}`;
     if (key === sized) return;
@@ -88,6 +89,7 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
     sized = key;
     const hw = Math.max(8, w >> 1), hh = Math.max(8, h >> 1);
     maskT = makeTarget(g, hw, hh);
+    surfaceT = makeTarget(g, hw, hh);
     lightT = makeTarget(g, hw, hh);
     shaftT = makeTarget(g, Math.max(4, w >> 2), Math.max(4, h >> 2));
     beamT = makeTarget(g, Math.max(4, w >> 2), Math.max(4, h >> 2));
@@ -195,26 +197,40 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
       }
       g.disable(g.BLEND);
 
-      // 4. The lit scene.
+      // 4. Filter the mask and evaluate broad weather fields once per light texel.
+      const wet = f.tier.weather ? f.ambient.wet : 0, rain = f.tier.weather ? f.ambient.rain : 0, fog = f.tier.weather ? f.ambient.fog : null;
+      const ao = f.tier.ao && f.occluders.length ? f.ambient.ao : 0;
+      const ground = ao > 0 || wet > 0 || !!fog;
+      if (ground) {
+        into(surfaceT);
+        g.useProgram(surface.p);
+        tex(0, maskT.tex, surface.u.mask);
+        g.uniform2f(surface.u.ltexel, 1 / hw, 1 / hh);
+        g.uniform4f(surface.u.vw, view.x0, view.y0, vw, vh);
+        g.uniform4f(surface.u.fogp, fog?.scale ?? 500, fog?.drift[0] ?? 0, fog?.drift[1] ?? 0, 0);
+        g.uniform3f(surface.u.activeFx, ao, wet, fog?.density ?? 0);
+        g.uniform1f(surface.u.time, f.now);
+        g.drawArrays(g.TRIANGLES, 0, 3);
+      }
+
+      // 5. The lit scene.
       into(sceneT);
       g.useProgram(scene.p);
       tex(0, base, scene.u.base);
       tex(1, over, scene.u.over);
       tex(2, lightT.tex, scene.u.light);
-      tex(3, maskT.tex, scene.u.mask);
+      tex(3, ground ? surfaceT.tex : maskT.tex, scene.u.mask);
       tex(4, shaftT.tex, scene.u.shaft);
       tex(5, beamT.tex, scene.u.beam);
       g.uniform2f(scene.u.ltexel, 1 / hw, 1 / hh);
       g.uniform3f(scene.u.amb, f.ambient.rgb[0], f.ambient.rgb[1], f.ambient.rgb[2]);
       g.uniform1f(scene.u.gain, f.ambient.gain);
-      g.uniform1f(scene.u.ao, f.tier.ao ? f.ambient.ao : 0);
+      g.uniform1f(scene.u.ao, ao);
       g.uniform1f(scene.u.shafts, shafts.length ? f.ambient.shafts : 0);
       g.uniform1f(scene.u.aspect, aspect);
       g.uniform1f(scene.u.time, f.now);
-      const wet = f.tier.weather ? f.ambient.wet : 0, rain = f.tier.weather ? f.ambient.rain : 0, fog = f.tier.weather ? f.ambient.fog : null;
       g.uniform4f(scene.u.vw, view.x0, view.y0, vw, vh);
       g.uniform4f(scene.u.fogc, fog?.rgb[0] ?? 0, fog?.rgb[1] ?? 0, fog?.rgb[2] ?? 0, fog ? fog.density : 0);
-      g.uniform4f(scene.u.fogp, fog?.scale ?? 500, fog?.drift[0] ?? 0, fog?.drift[1] ?? 0, 0);
       g.uniform4f(scene.u.wx, wet, rain, beams.length ? 1 : 0, 0.1);
       const sh = f.tier.shocks ? f.shocks.slice(0, 4) : [];
       sh.forEach((s, i) => {

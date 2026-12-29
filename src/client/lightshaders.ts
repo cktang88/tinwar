@@ -3,13 +3,14 @@ import { GLINT, GLINT_WHITE, GLSL_SHOULDER, GLSL_TONE, PUDDLE, glf } from './exp
 /**
  * GLSL for the lighting pass (lightgl.ts). WebGL1-safe: no extensions, RGBA8 targets, constant loop bounds.
  *
- * The pipeline per frame, all at half resolution except the last:
+ * The pipeline per frame, at half resolution unless specified:
  *  1. MASK   the standing solids rasterised into a texture: R = inside a solid, G = on a solid's front face.
  *  2. LIGHT  each light drawn additively over its bounding box. A pixel on open floor marches toward the light through
  *            the mask (one ray, or three spread across the source's width for a soft penumbra); a pixel on a wall's
  *            top is lit unshadowed (it stands above the light); a pixel on a front face is lit only by lights south of it.
- *  3. SHAFT  a cheap radial smear of the light buffer toward the brightest lights, for crepuscular rays at night.
- *  4. SCENE  the 2D world (base) lit by the buffer, floor darkened beside walls, the HUD-less overlay (players, rounds,
+ *  3. SHAFT and BEAM  a radial smear near the brightest lights, plus visible beams, both at quarter resolution.
+ *  4. SURFACE  wall coverage, contact darkening, puddle coverage and drifting fog in a single texture.
+ *  5. SCENE  the 2D world (base) lit by the buffer, floor darkened beside walls, the HUD-less overlay (players, rounds,
  *            effects) laid over it unlit, and a shock ring's refraction applied to all of it. Full resolution.
  */
 
@@ -136,6 +137,50 @@ void main(){
   gl_FragColor = vec4(col * (L.w * side * core * fall * thin * mote), 1.0);
 }`;
 
+const NOISE = `
+float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+float vnoise(vec2 p){
+  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+`;
+
+/**
+ * Ground coverage at light-buffer resolution. Red carries the original wall mask, green its ambient
+ * occlusion, blue the puddles and alpha the drifting fog. Keep the fine stone glints and rain at full res.
+ */
+export const SURFACE_FRAG = `${HIGHP}
+varying vec2 v;
+uniform sampler2D mask;
+uniform vec2 ltexel;
+uniform vec4 vw, fogp;
+uniform vec3 activeFx;   // ambient occlusion, wet ground and fog
+uniform float time;
+${NOISE}
+float fbm(vec2 p){ return vnoise(p) * 0.62 + vnoise(p * 2.07 + 17.3) * 0.38; }
+void main(){
+  float wall = texture2D(mask, v).r;
+  float occ = 0.0;
+  // Offsets are whole texels. Filtering the sum gives the same edge as summing filtered samples.
+  if (activeFx.x > 0.0) {
+    vec2 t1 = ltexel * 3.0, t2 = ltexel * 7.0;
+    occ = texture2D(mask, v + vec2(t1.x, 0.0)).r + texture2D(mask, v - vec2(t1.x, 0.0)).r
+        + texture2D(mask, v + vec2(0.0, t1.y)).r + texture2D(mask, v - vec2(0.0, t1.y)).r
+        + 0.7 * (texture2D(mask, v + vec2(t2.x, 0.0)).r + texture2D(mask, v - vec2(t2.x, 0.0)).r
+        + texture2D(mask, v + vec2(0.0, t2.y)).r + texture2D(mask, v - vec2(0.0, t2.y)).r);
+    occ = occ / 6.8;
+  }
+  vec2 wp = vec2(vw.x + v.x * vw.z, vw.y + (1.0 - v.y) * vw.w);
+  float puddle = 0.0, fog = 0.0;
+  if (activeFx.y > 0.0) puddle = smoothstep(0.55, 0.64, fbm(wp / 230.0 + 3.7));
+  if (activeFx.z > 0.0) {
+    vec2 q = wp / fogp.x;
+    float n = 0.58 * fbm(q + fogp.yz * time * 0.001 / fogp.x) + 0.42 * fbm(q * 1.7 - fogp.yz * time * 0.0007 / fogp.x + 9.1);
+    fog = smoothstep(0.34, 0.78, n);
+  }
+  gl_FragColor = vec4(wall, occ, puddle, fog);
+}`;
+
 export const SCENE_FRAG = `${HIGHP}
 varying vec2 v;
 uniform sampler2D base, over, light, mask, shaft, beam;
@@ -145,14 +190,8 @@ uniform float gain, ao, shafts;
 uniform float aspect, time;
 uniform vec4 vw;          // the view in world units: x0, y0, width, height
 uniform vec4 fogc;        // fog colour, density
-uniform vec4 fogp;        // fog scale, drift x, drift y, 0
 uniform vec4 wx;          // wet 0..1, rain 0..1, beams on 0/1, emissive wash
-float hash21(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-float vnoise(vec2 p){
-  vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x), mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x), f.y);
-}
-float fbm(vec2 p){ return vnoise(p) * 0.62 + vnoise(p * 2.07 + 17.3) * 0.38; }
+${NOISE}
 float rainStreak(vec2 uv){
   vec2 p = vec2(uv.x * aspect * 64.0 + uv.y * 7.0, uv.y * 2.4);
   float c = floor(p.x), r = hash21(vec2(c, 3.1));
@@ -197,17 +236,8 @@ void main(){
   vec3 raw = lightAt(uv) * 2.0;
   if (shafts > 0.0) raw += texture2D(shaft, uv).rgb * shafts;
   ${GLSL_TONE}
-  float occ = 0.0;
   vec4 m = texture2D(mask, uv);
-  if (ao > 0.0 && m.r < 0.5) {
-    vec2 t1 = ltexel * 3.0, t2 = ltexel * 7.0;
-    occ = texture2D(mask, uv + vec2(t1.x, 0.0)).r + texture2D(mask, uv - vec2(t1.x, 0.0)).r
-        + texture2D(mask, uv + vec2(0.0, t1.y)).r + texture2D(mask, uv - vec2(0.0, t1.y)).r
-        + 0.7 * (texture2D(mask, uv + vec2(t2.x, 0.0)).r + texture2D(mask, uv - vec2(t2.x, 0.0)).r
-        + texture2D(mask, uv + vec2(0.0, t2.y)).r + texture2D(mask, uv - vec2(0.0, t2.y)).r);
-    occ = occ / 6.8;
-  }
-  float a = 1.0 - ao * occ;
+  float a = m.r < 0.5 ? 1.0 - ao * m.g : 1.0;
   // Under a strong light the cool ambient gives way to the light's own colour, so a lamp's pool reads amber, not grey.
   float strength = clamp(dot(L, vec3(0.3, 0.59, 0.11)) * 1.5, 0.0, 1.0);
   vec3 lit = b * (amb * a * (1.0 - 0.8 * strength) + L) + L * wx.w;
@@ -219,8 +249,7 @@ void main(){
   if (wx.x > 0.0 && m.r < 0.5) {
     // Wet ground: puddles hold the lights' colour as a sheen, and the stone glints where a lamp's light lands.
     float stone = 1.0 - smoothstep(0.02, 0.1, b.b - b.r);
-    float pn = fbm(wp / 230.0 + 3.7);
-    float pud = smoothstep(0.55, 0.64, pn) * stone * wx.x;
+    float pud = m.b * stone * wx.x;
     float glint = pow(vnoise(wp / 7.0 + time * 0.0003), 7.0) * stone * wx.x;
     float lum = dot(L, vec3(0.3, 0.59, 0.11));
     lit = mix(lit, lit * 0.72 + L * ${glf(PUDDLE)} * (0.5 + 0.5 * a) + amb * 0.1, pud * 0.85);
@@ -236,9 +265,7 @@ void main(){
   }
   if (fogc.a > 0.0 && m.r < 0.5) {
     // Low fog banks drifting over the ground, lit from within by whatever shines into them.
-    vec2 q = wp / fogp.x;
-    float n = 0.58 * fbm(q + fogp.yz * time * 0.001 / fogp.x) + 0.42 * fbm(q * 1.7 - fogp.yz * time * 0.0007 / fogp.x + 9.1);
-    float f = smoothstep(0.34, 0.78, n) * fogc.a;
+    float f = m.a * fogc.a;
     vec3 fogCol = fogc.rgb * (amb * 0.75 + L * 1.7 + 0.04);
     lit = mix(lit, fogCol, f * 0.55);
   }
