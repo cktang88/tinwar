@@ -1,6 +1,7 @@
 // Browser entry for bench-render.ts. Simulated time advances one tick per paint, independently of rendering speed.
 import { WORLD } from '../../src/shared/defs.ts';
 import type { AttractFrame, AttractWorld } from '../../src/client/attractsim.ts';
+import { seeded } from '../../src/client/grain.ts';
 import { makeCamera } from '../../src/client/camera.ts';
 import { initPostfx, processFrame, fxState } from '../../src/client/postfx.ts';
 import * as quality from '../../src/client/qualityrt.ts';
@@ -15,6 +16,8 @@ const w = canvas.width = innerWidth, h = canvas.height = innerHeight;
 initPostfx(document.querySelector<HTMLCanvasElement>('#fx')!);
 quality.initQuality({ resize() {}, toast() {} });
 const { world, clip, warmup }: { world: AttractWorld; clip: AttractFrame[]; warmup: number } = await (await fetch('/clip.json')).json();
+// Particle variation and other cosmetic randomness should repeat along with the simulated actions.
+Math.random = seeded(12345);
 const stage = createStage({ walls: world.walls, worldSize: world.worldSize, mapId: world.map, myId: -1, lastShotAt: new Map(), chat: [], feed: [] } as unknown as Session, clip.map((f) => f.snap));
 const intervals: number[] = [];
 const { sceneScale = () => 1 } = { ...quality };
