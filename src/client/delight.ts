@@ -289,7 +289,7 @@ export function createDelight() {
     },
 
     /** Draws the killcam in place of the live world when one is due; true when it did (the page then skips its own drawing). */
-    drawKillcam(ctx: CanvasRenderingContext2D, s: Session, dead: boolean, view: { w: number; h: number; dpr: number }, realNow: number): boolean {
+    drawKillcam(ctx: CanvasRenderingContext2D, s: Session, dead: boolean, view: { w: number; h: number; dpr: number }, realNow: number, sceneScale: number): boolean {
       const k = kc;
       if (!k) return false;
       if (!dead || owner !== s) { endKillcam(); return false; }
@@ -313,7 +313,7 @@ export function createDelight() {
         ? { x: easeToward(k.cam.x, want.center.x, dt), y: easeToward(k.cam.y, want.center.y, dt), r: easeToward(k.cam.r, want.radius, dt) }
         : { x: want.center.x, y: want.center.y, r: want.radius };
       const cam = makeCamera({ x: k.cam.x, y: k.cam.y }, view.w, view.h, k.cam.r);
-      drawStage(ctx, stage, frame, cam, view.dpr, realNow, k.killerId);
+      drawStage(ctx, stage, frame, cam, view.dpr, realNow, k.killerId, false, sceneScale);
       const first = serverMs(stage.clip[0]!);
       kcBar.style.transform = `scaleX(${Math.min(1, Math.max(0, (k.head - first) / (k.deathAt + KILLCAM.tailMs - first))).toFixed(3)})`;
       setBars(1);

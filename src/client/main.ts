@@ -830,14 +830,15 @@ function drawFrame(realNow: number) {
   const held = s.buildGhost;
   if (site && held && !drag && buildChipAt(mouse.x, mouse.y) !== null) ghost = ghostAt(site, s.buildKind, { x: (held.cx + 0.5) * ZOM.cell, y: (held.cy + 0.5) * ZOM.cell }, s.worldSize, s.buildTier, s.ventDir ?? null);
   s.buildGhost = ghost;
-  if (delight.drawKillcam(ctx, s, state.phase === 'dead', view, realNow)) {
+  const scale = sceneScale(canvas.width * canvas.height);
+  if (delight.drawKillcam(ctx, s, state.phase === 'dead', view, realNow, scale)) {
     // The killcam's world is lit like the live one: the shader pass must take THIS frame, or its canvas keeps showing the last live frame (the normal camera) while the 2D one has been cleared for it.
     if (processFrame(canvas, { night: nightAmount(), storm: !!snap.royale }, now, view.w, view.h, view.dpr)) { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height); }
     overlays.update(state, s, latest, now, muted);
     receipt.update(latest, null);
     return;
   }
-  drawWorld(ctx, { snap, s, cam: shakenCamera, dpr: view.dpr, sceneScale: sceneScale(canvas.width * canvas.height), now, fxNow: realNow, selfAngle, killerId, ghost, cursor: mouseAiming && state.phase === 'playing' ? screenToWorld(aimCamera, mouse) : null });
+  drawWorld(ctx, { snap, s, cam: shakenCamera, dpr: view.dpr, sceneScale: scale, now, fxNow: realNow, selfAngle, killerId, ghost, cursor: mouseAiming && state.phase === 'playing' ? screenToWorld(aimCamera, mouse) : null });
   // The shader pass takes the finished world; the HUD then draws over a cleared canvas, crisp and unprocessed.
   const glWorld = processFrame(canvas, { night: nightAmount(), storm: !!snap.royale }, now, view.w, view.h, view.dpr);
   if (glWorld) { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height); }

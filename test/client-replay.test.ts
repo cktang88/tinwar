@@ -5,6 +5,8 @@ import assert from 'node:assert/strict';
 import { MEDALS } from '../src/shared/defs.ts';
 import type { GameEvent, PlayerView, Snapshot } from '../src/shared/protocol.ts';
 import { TICK_MS } from '../src/client/interp.ts';
+import { createDelight } from '../src/client/delight.ts';
+import type { Session } from '../src/client/state.ts';
 import { clipOf, createReplayBuffer, frameAt, recordFrame, serverMs, snapWeight } from '../src/client/replaybuf.ts';
 import { clusterScore, foldEvents, HIGHLIGHT, NO_HIGHLIGHT, observeHighlight, stampsAt } from '../src/client/highlight.ts';
 import { dilatedView, IDLE_WARP, intensityAt, requestSlowmo, SLOWMO, slowmoTrigger, speedAt, stepWarp, totalLag } from '../src/client/slowmo.ts';
@@ -24,7 +26,7 @@ const snap = (tick: number, events: GameEvent[] = [], over: Partial<Snapshot> = 
   events, ...over,
 } as Snapshot);
 
-const killBy = (killerId: number | null, victimId: number): GameEvent =>
+const killBy = (killerId: number | null, victimId: number): Extract<GameEvent, { e: 'kill' }> =>
   ({ e: 'kill', killer: 'K', victim: 'V', killerId, victimId, weapon: 'Pistol', bounty: false, assisters: [], ended: 0, revenge: false });
 const medal = (id: number, m: 'quadKill' | 'longShot' | 'massacre' | 'clutch'): GameEvent => ({ e: 'medal', id, medal: m });
 
@@ -218,4 +220,39 @@ test('every early return that skips the live draw still hands its frame to the s
   assert.ok(from > 0);
   const branch = src.slice(from, src.indexOf('return;', from));
   assert.match(branch, /processFrame\(/, 'the killcam branch runs the shader pass on its own frame');
+});
+
+test('the full-screen killcam draws its scenery at the live scale and fills an odd-sized screen', () => {
+  const view = { w: 1281, h: 721, dpr: 1 };
+  const layers: number[][] = [];
+  const element = () => ({ append() {}, setAttribute() {}, style: { setProperty() {} }, classList: { contains: () => false, toggle() {} } });
+  function makeCanvas(id = '') {
+    const canvas = { id, width: view.w, height: view.h, getContext: (): CanvasRenderingContext2D => ctx };
+    const ctx = new Proxy({ canvas } as unknown as CanvasRenderingContext2D, {
+      get(target, key) {
+        if (key === 'canvas') return canvas;
+        if (key === 'getTransform') return () => ({ a: 1 });
+        if (key === 'measureText') return () => ({ width: 10 });
+        if (key === 'getImageData') return () => ({ data: new Uint8ClampedArray(4) });
+        if (String(key).startsWith('create')) return () => ({ addColorStop() {}, setTransform() {} });
+        if (key === 'drawImage' && id) return (src: HTMLCanvasElement, ...args: number[]) => layers.push([src.width, src.height, ...args]);
+        return Reflect.get(target, key) ?? (() => {});
+      },
+    });
+    return canvas;
+  }
+  const g = globalThis as Record<string, unknown>, saved = { document: g.document, window: g.window };
+  g.document = { createElement: (tag: string) => tag === 'canvas' ? makeCanvas() : element(), body: element() };
+  g.window = { addEventListener() {} };
+  try {
+    const delight = createDelight(), ctx = makeCanvas('game').getContext();
+    const s = { myId: 1, worldSize: 3000, walls: [], lastSelf: { x: 100, y: 0 }, hurtAt: new Map(), snaps: { snaps: [] } } as unknown as Session;
+    for (let i = 0; i <= 180; i++) delight.onSnap(s, snap(i), null, i * TICK_MS, 'playing');
+    const now = 180 * TICK_MS;
+    delight.onDeath(s, snap(180), killBy(2, 1), now);
+    assert.ok(delight.drawKillcam(ctx, s, true, view, now + KILLCAM.beatMs, 0.625));
+    assert.deepEqual(layers[0], [801, 451, 0, 0, view.w, view.h]);
+  } finally {
+    Object.assign(g, saved);
+  }
 });

@@ -81,10 +81,10 @@ export function replayView(frame: Snapshot, now: number, myId: number, fallback:
   return { clockOffset: serverMs(frame) - now, self: me ? { x: me.x, y: me.y } : fallback };
 }
 
-/** Draws one replayed frame through the normal world renderer; `bare` draws only the world, with no names, bars or marks (attract.ts). */
-export function drawStage(ctx: CanvasRenderingContext2D, stage: Stage, snap: Snapshot, cam: Camera, dpr: number, now: number, killerId: number | null, bare = false): void {
+/** The killcam shares the live scene scale. The small reel and bare menu backdrop already set their own pixel budgets. */
+export function drawStage(ctx: CanvasRenderingContext2D, stage: Stage, snap: Snapshot, cam: Camera, dpr: number, now: number, killerId: number | null, bare = false, sceneScale = 1): void {
   const v = replayView(snap, now, stage.shadow.myId, stage.shadow.lastSelf);
   stage.shadow.snaps = { snaps: stage.shadow.snaps.snaps, serverClockOffset: v.clockOffset };
   stage.shadow.lastSelf = v.self;
-  drawWorld(ctx, { snap, s: stage.shadow, cam, dpr, now, selfAngle: null, killerId, bare });
+  drawWorld(ctx, { snap, s: stage.shadow, cam, dpr, sceneScale, now, selfAngle: null, killerId, bare });
 }
