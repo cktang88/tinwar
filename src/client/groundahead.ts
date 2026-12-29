@@ -46,10 +46,15 @@ export function createGroundAhead(d: GroundAheadDeps = {}) {
   };
   const ensure = (): GroundWorkerLike | null => {
     if (worker !== undefined) return worker;
-    worker = spawn();
-    if (worker) {
-      worker.onmessage = (e) => { const f = waiting.get(e.data.id); waiting.delete(e.data.id); f?.(e.data); };
-      worker.onerror = () => broken();
+    const active = worker = spawn();
+    if (active) {
+      active.onmessage = ({ data }) => {
+        const receive = waiting.get(data.id);
+        waiting.delete(data.id);
+        if (receive) receive(data);
+        else if (data.t === 'baked') data.image.close?.(); // a result queued just before cancellation or shutdown
+      };
+      active.onerror = () => { if (worker === active) broken(); };
     }
     return worker;
   };
@@ -59,18 +64,18 @@ export function createGroundAhead(d: GroundAheadDeps = {}) {
     let withdraw: (() => void) | null = null;
     const toSlices = () => { if (!cancelled && !done && !fallback) fallback = sliced(w); };
     const wk = ensure();
+    const id = nextId++;
     if (wk) {
-      const id = nextId++;
       waiting.set(id, (m) => {
         if (!m || m.t === 'error') { if (m) broken(); toSlices(); return; }
-        if (cancelled) { m.image.close?.(); return; }
         // The worker planned the map's floor to paint it: the page takes that plan rather than planning it again in a frame.
         if (m.plan) adoptFloorPlan(w.map, m.plan);
         withdraw = offer(w, m.image);
         workerMs = m.ms;
         done = true;
       });
-      wk.postMessage({ t: 'bake', id, map: w.map, size: w.worldSize, walls: w.walls });
+      try { wk.postMessage({ t: 'bake', id, map: w.map, size: w.worldSize, walls: w.walls }); }
+      catch { broken(); }
     } else toSlices();
     return {
       step(budgetMs, clock) { if (done) return true; return fallback ? fallback.step(budgetMs, clock) : false; },
@@ -78,7 +83,7 @@ export function createGroundAhead(d: GroundAheadDeps = {}) {
       get last() { return fallback?.last; },
       get via() { return fallback ? 'slices' as const : 'worker' as const; },
       get workerMs() { return workerMs; },
-      cancel() { cancelled = true; withdraw?.(); fallback?.cancel(); },
+      cancel() { cancelled = true; waiting.delete(id); withdraw?.(); fallback?.cancel(); },
     };
   }
 

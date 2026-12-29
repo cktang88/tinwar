@@ -47,6 +47,24 @@ test('the ground bakes in a worker: the page does no work for it but take the fi
   assert.equal(wk.terminated, true);
 });
 
+test('late replies from a previous menu release their bitmap without disabling the next ground worker', () => {
+  const previous = fakeWorker(), next = fakeWorker();
+  const ahead = createGroundAhead({ spawn: () => previous.terminated ? next : previous, sliced, offer: () => () => {} });
+  const world = peekWorld({ seed: 3, map: 'museum', bots: 8 });
+  ahead.prepare(world);
+  ahead.close();
+  const active = ahead.prepare(world);
+  const stale = image();
+  previous.reply({ t: 'baked', id: previous.sent[0]!.id, image: stale, ms: 30 });
+  previous.onerror?.(new Error('previous worker'));
+  assert.equal(stale.closed, true);
+  assert.equal(next.terminated, false);
+  assert.equal(active.done, false);
+  next.reply({ t: 'baked', id: next.sent[0]!.id, image: image(), ms: 30 });
+  assert.equal(active.done, true);
+  ahead.close();
+});
+
 test('without a 2D OffscreenCanvas, or when the worker fails, the ground bakes on the page in slices instead', () => {
   slicedLog.length = 0;
   const none = createGroundAhead({ spawn: () => null, sliced, offer: () => () => {} });
@@ -63,6 +81,11 @@ test('without a 2D OffscreenCanvas, or when the worker fails, the ground bakes o
   failing.prepare(peekWorld({ seed: 1, map: 'market', bots: 8 }));
   assert.deepEqual(slicedLog, ['oldtown', 'subpen', 'market']);
   assert.equal(wk.sent.length, 1);
+  const blocked = fakeWorker();
+  blocked.postMessage = () => { throw new Error('failed to send'); };
+  const fallback = createGroundAhead({ spawn: () => blocked, sliced }).prepare(peekWorld({ seed: 1, map: 'plaza', bots: 8 }));
+  assert.equal(fallback.via, 'slices');
+  assert.equal(blocked.terminated, true);
 });
 
 test('the worker\'s floor plan comes back with its bitmap, so the page never plans a big map\'s decor in a frame', async () => {
