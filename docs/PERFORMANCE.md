@@ -2,6 +2,17 @@
 
 Use the seeded replay to compare renderers, then check a real match. Use the same browser, graphics settings, viewport and machine. Close other CPU-intensive work first. A headless browser using software rasterization can have very different bottlenecks from a laptop or phone with hardware acceleration.
 
+## Recorded results
+
+The comparison below uses `ebc3504` and `58c2d73` in headless Chromium 156 on a four-vCPU Linux host. Chrome reported SwiftShader. Auto selected Low with FX off in both builds. All sampled frames kept the player overlay at 1920 × 1080. The environment ran at 1920 × 1080 before and 960 × 540 after.
+
+| Seed 731 | Average FPS before → after | Gain | Slowest 10% FPS before → after | Gain |
+| --- | ---: | ---: | ---: | ---: |
+| Plaza | 11.53 → 18.14 | 1.57× | 8.14 → 11.34 | 1.39× |
+| Causeway | 12.47 → 16.84 | 1.35× | 5.95 → 11.90 | 2.00× |
+
+Each cell pools two 120-frame runs per build. Plaza ran old, new, new, old. Causeway ran new, old, old, new. The host varied substantially, especially on Causeway where the two baseline runs averaged 9.46 and 18.28 FPS. The two optimized runs averaged 16.55 and 17.14 FPS. These samples fell short of doubling average FPS and tripling the slowest tenth. Measure again on physical GPUs and the devices of interest before extrapolating.
+
 ## Reproduce a comparison
 
 This example runs from the current checkout with Node 24. Point `CHROME` to Chrome or Chromium.
