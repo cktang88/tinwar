@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildingSolid, crateSolid, createGroundCache, drawSolids, FACE, FOOT, groundLayerSide, LIGHT, LIP, MATERIALS, paintSolids, shadowHull, standsUp, wallSolids, type Solid } from '../src/client/tilt.ts';
 import { ROYALE, WORLD } from '../src/shared/defs.ts';
+import { enterMap } from '../src/client/mapscope.ts';
 import { MAPS } from '../src/shared/maps.ts';
 
 type Call = { name: string; args: number[]; fill: unknown };
@@ -71,6 +72,31 @@ test('drawSolids blits one cached sprite per solid, farthest first, and paints e
   drawSolids(ctx, [near, far]);
   assert.equal(calls.filter((c) => c.name === 'drawImage').length, 4, 'the second frame blits again');
   assert.equal(calls.filter((c) => c.name === 'stroke').length, strokes, 'but paints nothing new');
+});
+
+test('long wall art is reused and a hot sprite survives a full cache of other walls', () => {
+  const { ctx, calls } = recorder();
+  ctx.getTransform = () => ({ a: 2 }) as DOMMatrix;
+  const wall = (x: number): Solid => ({ kind: 'water', x, y: 400, w: 1400, h: 520 });
+  const stamp = (s: Solid) => {
+    calls.length = 0;
+    drawSolids(ctx, [s]);
+    const images = calls.filter((c) => c.name === 'drawImage');
+    assert.equal(images.length, 1);
+    return images[0]!.args[0];
+  };
+  enterMap('subpen');
+  const first = stamp(wall(0));
+  const hot = stamp(wall(1));
+  // Each 2x sprite is over 3 MP, so this passes the 48 MP budget.
+  for (let x = 2; x <= 20; x++) {
+    stamp(wall(x));
+    assert.equal(stamp(wall(1)), hot);
+  }
+  assert.notEqual(stamp(wall(0)), first, 'the least recently used wall was evicted');
+  enterMap('park');
+  assert.notEqual(stamp(wall(1)), hot, 'even recently used art is released on map changes');
+  enterMap(undefined);
 });
 
 test('the ground layer paints and traces the map once per layout and re-blurs only when the squad builds or loses something', () => {

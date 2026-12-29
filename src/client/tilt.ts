@@ -1400,8 +1400,28 @@ const SPRITE_BUDGET = 48_000_000;
 const sprites = new Map<string, HTMLCanvasElement>();
 let spritePixels = 0;
 onMapChange(() => { sprites.clear(); spritePixels = 0; });
-/** Anything this big (the map-edge curbs, the core) is cheaper to paint directly than to cache. */
-const DIRECT = (s: Solid) => s.kind === 'curb' || s.kind === 'core' || s.w > 900 || s.h > 900;
+// Keep sprites on screen hot. Dropping the entire cache at the pixel limit made a single new wall
+// trigger a repaint of every visible wall, particularly on a 2x display.
+function cachedWall(key: string): HTMLCanvasElement | undefined {
+  const image = sprites.get(key);
+  if (image) {
+    sprites.delete(key);
+    sprites.set(key, image);
+  }
+  return image;
+}
+
+function keepWall(key: string, image: HTMLCanvasElement) {
+  const pixels = image.width * image.height;
+  while (spritePixels + pixels > SPRITE_BUDGET && sprites.size) {
+    const oldest = sprites.keys().next().value!;
+    const old = sprites.get(oldest)!;
+    spritePixels -= old.width * old.height;
+    sprites.delete(oldest);
+  }
+  spritePixels += pixels;
+  sprites.set(key, image);
+}
 
 let scratch: HTMLCanvasElement | null = null;
 
@@ -1461,15 +1481,13 @@ function spriteOf(s: Solid, scale: number): HTMLCanvasElement {
   const wear = s.wear ? Math.round(s.wear * 20) / 20 : 0;
   const cast = shadowsOn(s).length;
   const key = `${s.kind}${s.x},${s.y},${s.w},${s.h}|${wear}|${scale}|${cast}`;
-  let image = sprites.get(key);
-  if (image) return image;
+  const hit = cachedWall(key);
+  if (hit) return hit;
   const W = Math.ceil((s.w + LIP + SPRITE_PAD * 2) * scale), H = Math.ceil((s.h + FOOT + LIP + SPRITE_PAD * 2) * scale);
   const pf = PAINT_FACE[s.kind], extra = FACE[s.kind] - pf;
-  image = document.createElement('canvas');
+  const image = document.createElement('canvas');
   image.width = W;
   image.height = H;
-  if (spritePixels + W * H > SPRITE_BUDGET) { sprites.clear(); spritePixels = 0; }
-  spritePixels += W * H;
   const stretch = pf >= 8 && extra > 0;
   let g = image.getContext('2d')!;
   if (stretch) {
@@ -1491,8 +1509,34 @@ function spriteOf(s: Solid, scale: number): HTMLCanvasElement {
     scratch!.width = scratch!.height = 1;
   }
   finishSprite(image.getContext('2d')!, s, scale);
-  sprites.set(key, image);
+  keepWall(key, image);
   return image;
+}
+
+/**
+ * Long walls used to run their entire painter every frame, even a 6000 px hedge at the edge of
+ * the screen. Preserve that painter (no sprite face stretch or extra rim) and its place behind
+ * the short walls. Leave room for protruding rebar. Fall back to the direct path on canvas limits.
+ */
+function drawLongWall(ctx: CanvasRenderingContext2D, s: Solid, scale: number): boolean {
+  const pad = 28;
+  const key = `long|${s.kind}${s.x},${s.y},${s.w},${s.h}|${scale}`;
+  let c = cachedWall(key);
+  if (!c) {
+    const w = Math.ceil((s.w + pad * 2) * scale), h = Math.ceil((s.h + pad * 2 + FOOT) * scale);
+    if (w * h > 4_000_000 || Math.max(w, h) > 16384) return false;
+    c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const g = c.getContext('2d');
+    if (!g) return false;
+    g.setTransform(scale, 0, 0, scale, (pad - s.x) * scale, (pad - s.y) * scale);
+    paintSolids(g, [s]);
+    if (g.isContextLost?.() === true) return false;
+    keepWall(key, c);
+  }
+  ctx.drawImage(c, s.x - pad, s.y - pad, c.width / scale, c.height / scale);
+  return true;
 }
 
 /**
@@ -1500,12 +1544,18 @@ function spriteOf(s: Solid, scale: number): HTMLCanvasElement {
  * sprite is painted once per solid and damage stage, so all the detail above costs one blit a frame.
  */
 export function drawSolids(ctx: CanvasRenderingContext2D, solids: readonly Solid[]) {
-  const direct = solids.filter(DIRECT);
-  if (direct.length) paintSolids(ctx, direct);
-  const cached = solids.filter((s) => !DIRECT(s)).sort((a, b) => a.y + a.h - (b.y + b.h));
-  if (!cached.length) return;
-  const k = ctx.getTransform().a || 1;
+  if (!solids.length) return;
+  const k = ctx.getTransform?.()?.a || 1;
   const scale = k > 1.25 ? 2 : 1;
+  const direct: Solid[] = [], cached: Solid[] = [];
+  for (const s of solids) {
+    if (s.kind === 'curb' || s.kind === 'core') direct.push(s);
+    else if (s.w <= 900 && s.h <= 900) cached.push(s);
+    else if (s.wear || !drawLongWall(ctx, s, scale)) direct.push(s);
+  }
+  if (direct.length) paintSolids(ctx, direct);
+  if (!cached.length) return;
+  cached.sort((a, b) => a.y + a.h - (b.y + b.h));
   ctx.imageSmoothingEnabled = Math.abs(k - scale) > 0.01;
   for (const s of cached) {
     const image = spriteOf(s, scale);
