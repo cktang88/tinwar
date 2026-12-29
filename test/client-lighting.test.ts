@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { tierGovernor } from '../src/client/fxparams.ts';
 import {
-  addLight, addShockwave, ambientFor, blastLights, blocksLight, KEEP_MS, lightLevel, liveShocks, maskTriangles, muzzleLight, occludersOf, parseColor,
+  addLight, addShockwave, ambientFor, blastLights, blocksLight, clearRadius, KEEP_MS, lightLevel, liveShocks, maskTriangles, muzzleLight, occludersOf, parseColor,
   pushOut, resetLighting, resolveLights, selectLights, setLight, setLightClock, setLightCollecting, setLightingEnabled, TIERS, type Occluder, type ResolvedLight,
 } from '../src/client/lighting.ts';
 import '../src/client/lightfeed.ts';
@@ -148,6 +148,33 @@ test('a light inside a wall is moved just outside it, by the nearest edge', () =
   assert.deepEqual(pushOut(200, 105, r), { x: 200, y: 97 }, 'near the top edge');
   assert.deepEqual(pushOut(200, 135, r), { x: 200, y: 143 }, 'near the bottom edge');
   assert.deepEqual(pushOut(290, 120, r), { x: 303, y: 120 }, 'near the right edge');
+});
+
+test('empty shadow radius is conservative about face height, skewed scales, the light width and filtering', () => {
+  const l = light({ x: 140, y: 200, inside: 4, radius: 100 });
+  const box = { x: 110, y: 120, w: 50, h: 20, face: 20 };
+  // The face ends at y=160. At half scale this is 20 mask pixels away, less spread and margin.
+  assert.equal(clearRadius(l, [box], 1, 0.5, 3, 2), 15);
+  assert.equal(clearRadius(l, [{ ...box, face: 0 }], 1, 0.5, 0, 2), 28);
+  const near = { x: 143, y: 190, w: 5, h: 10, face: 0 };
+  assert.equal(clearRadius(l, [box, near], 1, 0.5, 3, 2), 4, 'respect the authored inner radius');
+  assert.equal(clearRadius(l, [{ ...box, x: 500 }], 0.5, 0.8, 3, 2), 50, 'no ray reaches the wall');
+  assert.equal(clearRadius(l, [{ ...box, x: 170 }], 1, 1, 0, 2), 48, 'closest point is a corner');
+});
+
+test('shadow mask buffers grow and shrink the used span without leaving old triangles on screen', () => {
+  const scratch = {};
+  const rect = { x: 1, y: 2, w: 3, h: 4, face: 3 };
+  const poly = { ...rect, pts: [1, 2, 4, 2, 4, 4, 2, 6, 1, 4] };
+  const first = maskTriangles([rect, poly], view, scratch);
+  assert.equal(first.length, 36 + 2 * 18 + 3 * 9);
+  const next = maskTriangles([poly], view, scratch);
+  assert.equal(next.buffer, first.buffer);
+  assert.deepEqual(next, maskTriangles([poly], view));
+  assert.equal(maskTriangles([], view, scratch).length, 0);
+  const larger = maskTriangles([poly, rect, poly], view, scratch);
+  assert.deepEqual(larger, maskTriangles([poly, rect, poly], view));
+  assert.notEqual(larger.buffer, first.buffer);
 });
 
 test('shadow mask geometry: front faces first, then footprints, in clip space with y up', () => {

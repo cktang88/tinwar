@@ -194,6 +194,25 @@ export function occludersOf(solids: readonly Solid[], view: ViewRect, faceOf: (k
   return out;
 }
 
+/**
+ * In mask pixels, how close to a lamp can the shadow march stop? Every blocker lies inside
+ * its box, including the front face. Allow for a ray displaced by the emitter width, bilinear
+ * filtering and rounding. This only extends the existing inner gap where the mask is clear.
+ */
+export function clearRadius(l: ResolvedLight, rects: readonly Occluder[], sx: number, sy: number, spread: number, margin: number): number {
+  const inside = l.inside * sx;
+  const pad = spread + margin;
+  let nearest = (l.radius * sx + pad) ** 2;
+  const limit = (inside + pad) ** 2;
+  for (const r of rects) {
+    const dx = Math.max(0, r.x - l.x, l.x - r.x - r.w) * sx;
+    const dy = Math.max(0, r.y - l.y, l.y - r.y - r.h - Math.max(0, r.face)) * sy;
+    nearest = Math.min(nearest, dx * dx + dy * dy);
+    if (nearest <= limit) return inside;
+  }
+  return Math.max(inside, Math.sqrt(nearest) - pad);
+}
+
 /** If (x, y) is inside a rect, the nearest point just outside it; otherwise unchanged. A muzzle pressed to a wall then lights the room, not the wall's inside. */
 export function pushOut(x: number, y: number, rects: readonly Occluder[], gap = 3): { x: number; y: number } {
   for (const r of rects) {
@@ -216,13 +235,21 @@ export function pushOut(x: number, y: number, rects: readonly Occluder[], gap = 
  * a footprint drawn later wins, then footprints. `view` maps world to clip with y flipped (world down is clip down).
  * A polygon part's footprint is a fan, and its front face hangs below each south-facing edge.
  */
-export function maskTriangles(rects: readonly Occluder[], view: ViewRect): Float32Array {
-  const out: number[] = [];
+export function maskTriangles(rects: readonly Occluder[], view: ViewRect, scratch?: { vertices?: Float32Array }): Float32Array {
+  // Two triangles each for a box and its face. A polygon has a fan plus at most one
+  // quad per edge. Reuse the entire backing store even if the last view was smaller.
+  let capacity = 0;
+  for (const r of rects) capacity += r.pts ? 27 * (r.pts.length / 2) : 36;
+  const out = scratch?.vertices && scratch.vertices.length >= capacity ? scratch.vertices : new Float32Array(capacity);
+  if (scratch) scratch.vertices = out;
+  let at = 0;
+  const put = (x: number, y: number, flag: number) => { out[at++] = x; out[at++] = y; out[at++] = flag; };
   const sx = 2 / (view.x1 - view.x0), sy = 2 / (view.y1 - view.y0);
-  const clip = (x: number, y: number, flag: number) => { out.push((x - view.x0) * sx - 1, 1 - (y - view.y0) * sy, flag); };
+  const clip = (x: number, y: number, flag: number) => { put((x - view.x0) * sx - 1, 1 - (y - view.y0) * sy, flag); };
   const quad = (x: number, y: number, w: number, h: number, flag: number) => {
     const l = (x - view.x0) * sx - 1, r = (x + w - view.x0) * sx - 1, t = 1 - (y - view.y0) * sy, b = 1 - (y + h - view.y0) * sy;
-    for (const [px, py] of [[l, t], [r, t], [l, b], [l, b], [r, t], [r, b]] as const) out.push(px, py, flag);
+    put(l, t, flag); put(r, t, flag); put(l, b, flag);
+    put(l, b, flag); put(r, t, flag); put(r, b, flag);
   };
   for (const r of rects) {
     if (r.face <= 0) continue;
@@ -231,15 +258,20 @@ export function maskTriangles(rects: readonly Occluder[], view: ViewRect): Float
     for (let i = 0; i < n; i++) {
       const ax = r.pts[2 * i]!, ay = r.pts[2 * i + 1]!, bx = r.pts[2 * ((i + 1) % n)]!, by = r.pts[2 * ((i + 1) % n) + 1]!;
       if (bx >= ax) continue;
-      for (const [px, py] of [[ax, ay], [bx, by], [ax, ay + r.face], [ax, ay + r.face], [bx, by], [bx, by + r.face]] as const) clip(px, py, 1);
+      clip(ax, ay, 1); clip(bx, by, 1); clip(ax, ay + r.face, 1);
+      clip(ax, ay + r.face, 1); clip(bx, by, 1); clip(bx, by + r.face, 1);
     }
   }
   for (const r of rects) {
     if (!r.pts) { quad(r.x, r.y, r.w, r.h, 0); continue; }
     const n = r.pts.length / 2;
-    for (let i = 1; i + 1 < n; i++) for (const k of [0, i, i + 1]) clip(r.pts[2 * k]!, r.pts[2 * k + 1]!, 0);
+    for (let i = 1; i + 1 < n; i++) {
+      clip(r.pts[0]!, r.pts[1]!, 0);
+      clip(r.pts[2 * i]!, r.pts[2 * i + 1]!, 0);
+      clip(r.pts[2 * i + 2]!, r.pts[2 * i + 3]!, 0);
+    }
   }
-  return Float32Array.from(out);
+  return out.subarray(0, at);
 }
 
 export type Ambient = {

@@ -1,4 +1,4 @@
-import { maskTriangles, type Ambient, type Occluder, type ResolvedLight, type Shock, type Tier, type ViewRect } from './lighting.ts';
+import { clearRadius, maskTriangles, type Ambient, type Occluder, type ResolvedLight, type Shock, type Tier, type ViewRect } from './lighting.ts';
 import { BEAM_FRAG, FULL_VERT, LIGHT_FRAG, MASK_FRAG, MASK_VERT, SCENE_FRAG, SHAFT_FRAG, SURFACE_FRAG } from './lightshaders.ts';
 
 /**
@@ -75,10 +75,14 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
   const beam = compile(g, FULL_VERT, BEAM_FRAG, ['L', 'col', 'dirw', 'time', 'seed']);
   const surface = compile(g, FULL_VERT, SURFACE_FRAG, ['mask', 'ltexel', 'vw', 'fogp', 'activeFx', 'time']);
   const scene = compile(g, FULL_VERT, SCENE_FRAG, ['base', 'over', 'light', 'mask', 'shaft', 'beam', 'ltexel', 'amb', 'gain', 'ao', 'shafts', 'aspect', 'time', 'nshock', 'sk', 'sp', 'vw', 'fogc', 'wx']);
+  // Sampler bindings survive program switches. All single-source programs use unit zero by default.
+  g.useProgram(scene.p);
+  for (const [unit, name] of ['base', 'over', 'light', 'mask', 'shaft', 'beam'].entries()) g.uniform1i(scene.u[name], unit);
   const tri = g.createBuffer()!;
   g.bindBuffer(g.ARRAY_BUFFER, tri);
   g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), g.STATIC_DRAW);
   const rects = g.createBuffer()!;
+  const mesh = {};
   let maskT: Target, surfaceT: Target, lightT: Target, shaftT: Target, beamT: Target, sceneT: Target;
   let last = { lights: 0, shadowed: 0, rects: 0, w: 0, h: 0 };
   const sk = new Float32Array(16), sp = new Float32Array(16);
@@ -100,7 +104,7 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
   };
   const bindTri = () => { g.bindBuffer(g.ARRAY_BUFFER, tri); g.vertexAttribPointer(0, 2, g.FLOAT, false, 0, 0); };
   const into = (t: Target) => { g.bindFramebuffer(g.FRAMEBUFFER, t.fbo); g.viewport(0, 0, t.w, t.h); };
-  const tex = (unit: number, t: WebGLTexture, loc: WebGLUniformLocation | null) => { g.activeTexture(g.TEXTURE0 + unit); g.bindTexture(g.TEXTURE_2D, t); g.uniform1i(loc, unit); };
+  const tex = (unit: number, t: WebGLTexture) => { g.activeTexture(g.TEXTURE0 + unit); g.bindTexture(g.TEXTURE_2D, t); };
 
   return {
     stats: () => last,
@@ -119,12 +123,12 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
       g.clearColor(0, 0, 0, 1);
       g.clear(g.COLOR_BUFFER_BIT);
       if (f.occluders.length) {
-        const verts = maskTriangles(f.occluders, view);
+        const vertices = maskTriangles(f.occluders, view, mesh);
         g.useProgram(mask.p);
         g.bindBuffer(g.ARRAY_BUFFER, rects);
-        g.bufferData(g.ARRAY_BUFFER, verts, g.DYNAMIC_DRAW);
+        g.bufferData(g.ARRAY_BUFFER, vertices, g.DYNAMIC_DRAW);
         g.vertexAttribPointer(0, 3, g.FLOAT, false, 0, 0);
-        g.drawArrays(g.TRIANGLES, 0, verts.length / 3);
+        g.drawArrays(g.TRIANGLES, 0, vertices.length / 3);
         bindTri();
       }
 
@@ -133,12 +137,14 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
       g.clearColor(0, 0, 0, 1);
       g.clear(g.COLOR_BUFFER_BIT);
       g.useProgram(light.p);
-      tex(0, maskT.tex, light.u.mask);
+      tex(0, maskT.tex);
       g.uniform2f(light.u.size, hw, hh);
       g.uniform1f(light.u.rays, f.tier.rays);
       g.enable(g.BLEND);
       g.blendFunc(g.ONE, g.ONE);
       g.enable(g.SCISSOR_TEST);
+      // The mask is bilinear. Leave extra room for implementations with mediump fragment math.
+      const margin = Math.max(2, Math.max(hw, hh) / 256);
       let shadowed = 0;
       for (const l of f.lights) {
         const cx = (l.x - view.x0) * sx, cy = hh - (l.y - view.y0) * sy, r = l.radius * sx;
@@ -149,9 +155,12 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
         g.uniform3f(light.u.col, l.rgb[0], l.rgb[1], l.rgb[2]);
         if (l.cone) g.uniform4f(light.u.cone, Math.cos(l.cone.angle), -Math.sin(l.cone.angle), Math.cos(l.cone.half), 0.12);
         else g.uniform4f(light.u.cone, 0, 0, 0, 0);
-        const casts = l.shadows && f.occluders.length > 0;
+        const spread = l.size * sx * 0.45;
+        const gap = l.shadows && f.occluders.length
+          ? clearRadius(l, f.occluders, sx, sy, f.tier.rays > 1 ? spread : 0, margin) : r;
+        const casts = gap < r;
         if (casts) shadowed++;
-        g.uniform4f(light.u.prm, l.size * sx * 0.45, l.inside * sx, casts ? 1 : 0, f.tier.steps);
+        g.uniform4f(light.u.prm, spread, gap, casts ? 1 : 0, f.tier.steps);
         g.drawArrays(g.TRIANGLES, 0, 3);
       }
       g.disable(g.SCISSOR_TEST);
@@ -164,16 +173,27 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
         into(shaftT);
         g.clear(g.COLOR_BUFFER_BIT);
         g.useProgram(shaft.p);
-        tex(0, lightT.tex, shaft.u.light);
+        tex(0, lightT.tex);
         g.uniform1f(shaft.u.aspect, aspect);
         g.uniform1f(shaft.u.time, f.now);
+        // The shaft shader fades to zero beyond reach, measured in screen-height units.
+        // Round outwards on both axes, including the case of an odd or reduced buffer.
+        g.enable(g.SCISSOR_TEST);
         for (const l of shafts) {
-          g.uniform2f(shaft.u.lc, (l.x - view.x0) / vw, 1 - (l.y - view.y0) / vh);
+          const x = (l.x - view.x0) / vw, y = 1 - (l.y - view.y0) / vh;
+          const reach = Math.min(0.9, (l.radius * 1.5) / vh);
+          const dx = reach / aspect, dy = reach;
+          const x0 = Math.max(0, Math.floor((x - dx) * shaftT.w) - 1), y0 = Math.max(0, Math.floor((y - dy) * shaftT.h) - 1);
+          const x1 = Math.min(shaftT.w, Math.ceil((x + dx) * shaftT.w) + 1), y1 = Math.min(shaftT.h, Math.ceil((y + dy) * shaftT.h) + 1);
+          if (x1 <= x0 || y1 <= y0) continue;
+          g.scissor(x0, y0, x1 - x0, y1 - y0);
+          g.uniform2f(shaft.u.lc, x, y);
           g.uniform3f(shaft.u.col, l.rgb[0], l.rgb[1], l.rgb[2]);
           g.uniform1f(shaft.u.k, Math.min(1.3, l.level) * 0.9);
-          g.uniform1f(shaft.u.reach, Math.min(0.9, (l.radius * 1.5) / vh));
+          g.uniform1f(shaft.u.reach, reach);
           g.drawArrays(g.TRIANGLES, 0, 3);
         }
+        g.disable(g.SCISSOR_TEST);
       }
 
       // 3b. Beams: the cones that are meant to be seen, drawn as shafts through the air.
@@ -207,7 +227,7 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
       if (ground) {
         into(surfaceT);
         g.useProgram(surface.p);
-        tex(0, maskT.tex, surface.u.mask);
+        tex(0, maskT.tex);
         // Contact shadows keep their width on screen when Auto changes the mask resolution.
         g.uniform2f(surface.u.ltexel, 1 / Math.max(8, f.w >> 1), 1 / Math.max(8, f.h >> 1));
         g.uniform4f(surface.u.vw, view.x0, view.y0, vw, vh);
@@ -220,12 +240,12 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
       // 5. The lit scene.
       into(sceneT);
       g.useProgram(scene.p);
-      tex(0, base, scene.u.base);
-      tex(1, over, scene.u.over);
-      tex(2, lightT.tex, scene.u.light);
-      tex(3, ground ? surfaceT.tex : maskT.tex, scene.u.mask);
-      tex(4, shaftT.tex, scene.u.shaft);
-      tex(5, beamT.tex, scene.u.beam);
+      tex(0, base);
+      tex(1, over);
+      tex(2, lightT.tex);
+      tex(3, ground ? surfaceT.tex : maskT.tex);
+      tex(4, shaftT.tex);
+      tex(5, beamT.tex);
       g.uniform2f(scene.u.ltexel, 1 / hw, 1 / hh);
       g.uniform3f(scene.u.amb, f.ambient.rgb[0], f.ambient.rgb[1], f.ambient.rgb[2]);
       g.uniform1f(scene.u.gain, f.ambient.gain);
@@ -242,8 +262,10 @@ export function createLightGL(g: WebGLRenderingContext): LightGL {
         sp.set([s.strength, 0, 0, 0], i * 4);
       });
       g.uniform1i(scene.u.nshock, sh.length);
-      g.uniform4fv(scene.u.sk, sk);
-      g.uniform4fv(scene.u.sp, sp);
+      if (sh.length) {
+        g.uniform4fv(scene.u.sk, sk);
+        g.uniform4fv(scene.u.sp, sp);
+      }
       g.drawArrays(g.TRIANGLES, 0, 3);
       last = { lights: f.lights.length, shadowed, rects: f.occluders.length, w: hw, h: hh };
       return sceneT.tex;

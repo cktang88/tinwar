@@ -58,7 +58,7 @@ void main(){
   if (m.r > 0.5) {
     // A solid. Its top stands above the light, so it takes the light plainly; its front face only from lights to the south.
     vis = m.g > 0.5 ? 0.62 * smoothstep(-4.0, 8.0, p.y - L.y) : 0.9;
-  } else if (prm.z > 0.5) {
+  } else if (prm.z > 0.5 && dist >= prm.y) {
     vec2 dir = d / max(dist, 1.0);
     vec2 nrm = vec2(-dir.y, dir.x);
     float j = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
