@@ -84,7 +84,7 @@ import { createPauseMenu, showToast } from './pausemenu.ts';
 import { installPointerLock, lockWanted } from './pointerlock.ts';
 import { escapeAction, takesInput } from './pausegate.ts';
 import { lookAheadScale, mouseSensitivity, onSettings, shakeScale, touchAssistOn } from './settings.ts';
-import { frameTick, initQuality, qualityProbe } from './qualityrt.ts';
+import { frameTick, initQuality, qualityProbe, sceneScale } from './qualityrt.ts';
 import { MODE_INFO } from './modecards.ts';
 import { createCelebration } from './celebrate.ts';
 import { resetEmotes, noteEmote, setParty } from './emotefx.ts';
@@ -837,7 +837,7 @@ function drawFrame(realNow: number) {
     receipt.update(latest, null);
     return;
   }
-  drawWorld(ctx, { snap, s, cam: shakenCamera, dpr: view.dpr, now, fxNow: realNow, selfAngle, killerId, ghost, cursor: mouseAiming && state.phase === 'playing' ? screenToWorld(aimCamera, mouse) : null });
+  drawWorld(ctx, { snap, s, cam: shakenCamera, dpr: view.dpr, sceneScale: sceneScale(canvas.width * canvas.height), now, fxNow: realNow, selfAngle, killerId, ghost, cursor: mouseAiming && state.phase === 'playing' ? screenToWorld(aimCamera, mouse) : null });
   // The shader pass takes the finished world; the HUD then draws over a cleared canvas, crisp and unprocessed.
   const glWorld = processFrame(canvas, { night: nightAmount(), storm: !!snap.royale }, now, view.w, view.h, view.dpr);
   if (glWorld) { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height); }
@@ -1293,7 +1293,7 @@ const shooting = createShooting({ hands, playCues, recoil: (gun, angle) => { if 
 installDevProbe({ ctx, drawFrame, session: () => drawnSessionOf(state), camera: () => aimCamera, ghost: () => ghost });
 if (params.has('dev')) Object.assign(((window as unknown as { skirmishDev?: object }).skirmishDev ??= {}), { friends: { board: () => drawnBoardNames(), myId: () => sessionOf(state)?.myId ?? null } });
 if (params.has('dev')) Object.assign(((window as unknown as { skirmishDev?: object }).skirmishDev ??= {}), { phone: { layout: () => drawnPhoneLayout(), fullscreenArmed: () => autoFullscreen.armed() } });
-if (params.has('dev')) Object.assign(((window as unknown as { skirmishDev?: object }).skirmishDev ??= {}), { pause: { open: () => pause.open(), close: () => pause.close(), isOpen: () => pause.isOpen(), probe: () => pause.probe(), quality: () => qualityProbe(), held: () => [...held], firing: () => firing }, music: musicProbe });
+if (params.has('dev')) Object.assign(((window as unknown as { skirmishDev?: object }).skirmishDev ??= {}), { pause: { open: () => pause.open(), close: () => pause.close(), isOpen: () => pause.isOpen(), probe: () => pause.probe(), quality: () => ({ ...qualityProbe(), sceneScale: sceneScale(canvas.width * canvas.height) }), held: () => [...held], firing: () => firing }, music: musicProbe });
 renderMuted($('muted'), muted, toggleMuted);
 const account = mountAccount($('account'), (a) => { if (a && !nameInput.value) nameInput.value = a.name; void wardrobe.refresh(nameInput.value); syncAcct(); });
 /** The wardrobe: level, XP, what you own and wear. A change goes down the socket too, so the room sees it at once. */

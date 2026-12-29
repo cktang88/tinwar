@@ -73,7 +73,7 @@ const CULL_MARGIN = 80;
 
 export const bodyColor = (p: Pick<PlayerView, 'color' | 'team'>): string => (p.team ? TEAM_COLORS[p.team] : COLORS[p.color]);
 
-type Frame = { snap: Snapshot; s: Session; cam: Camera; dpr: number; now: number; /** The real clock, for juice that keeps moving through a hit-stop. */ fxNow?: number; selfAngle: number | null; killerId: number | null; ghost?: Ghost | null; /** The cursor in the world, for the turret under it to show its range. */ cursor?: { x: number; y: number } | null; /** Only the world: no names, health bars, chatter, emote bubbles, marks or damage numbers (the menu's attract mode). */ bare?: boolean };
+type Frame = { snap: Snapshot; s: Session; cam: Camera; dpr: number; sceneScale?: number; now: number; /** The real clock, for juice that keeps moving through a hit-stop. */ fxNow?: number; selfAngle: number | null; killerId: number | null; ghost?: Ghost | null; /** The cursor in the world, for the turret under it to show its range. */ cursor?: { x: number; y: number } | null; /** Only the world: no names, health bars, chatter, emote bubbles, marks or damage numbers (the menu's attract mode). */ bare?: boolean };
 type View = { x0: number; y0: number; x1: number; y1: number };
 
 const inView = (v: View, x: number, y: number, w: number, h: number) => x + w >= v.x0 && x <= v.x1 && y + h >= v.y0 && y <= v.y1;
@@ -115,13 +115,30 @@ function easeNight(run: RunView | undefined, now: number, dusk = 0): number {
   return night;
 }
 
-export function drawWorld(ctx: CanvasRenderingContext2D, f: Frame) {
+// The floor covers this entire buffer. Transparency is needed only on the foreground canvas.
+let environment: CanvasRenderingContext2D | null = null;
+onMapChange(() => { environment = null; });
+function sceneContext(output: CanvasRenderingContext2D, scale: number) {
+  if (scale === 1) { environment = null; return output; }
+  environment ??= document.createElement('canvas').getContext('2d', { alpha: false });
+  if (!environment) return output;
+  const c = environment.canvas;
+  const w = Math.ceil(output.canvas.width * scale), h = Math.ceil(output.canvas.height * scale);
+  if (c.width !== w) c.width = w;
+  if (c.height !== h) c.height = h;
+  return environment;
+}
+
+export function drawWorld(output: CanvasRenderingContext2D, f: Frame) {
   const { cam, dpr, snap, s, now } = f;
   // The frame's light clock first: everything below may set a light (a theme's lamps, a door's glow, a parked vehicle's lamps),
   // and one stamped with last frame's clock would lapse on a slow frame (a software canvas, a hitch) the moment it is set.
   setLightClock(now);
-  const k = dpr * cam.scale;
-  ctx.setTransform(k, 0, 0, k, dpr * (cam.w / 2 - cam.x * cam.scale), dpr * (cam.h / 2 - cam.y * cam.scale));
+  const scale = f.sceneScale ?? 1;
+  let ctx = sceneContext(output, scale);
+  const ratio = ctx === output ? dpr : dpr * scale;
+  let k = ratio * cam.scale;
+  ctx.setTransform(k, 0, 0, k, ratio * (cam.w / 2 - cam.x * cam.scale), ratio * (cam.h / 2 - cam.y * cam.scale));
   const tl = screenToWorld(cam, { x: 0, y: 0 });
   const br = screenToWorld(cam, { x: cam.w, y: cam.h });
   const view: View = { x0: tl.x - CULL_MARGIN, y0: tl.y - CULL_MARGIN, x1: br.x + CULL_MARGIN, y1: br.y + CULL_MARGIN };
@@ -219,11 +236,19 @@ export function drawWorld(ctx: CanvasRenderingContext2D, f: Frame) {
   const flashes = hitFlashes(s.effects, now);
   if (zombies.length) drawZombies(ctx, zombies, snap, flashes, now, k, visibleZombies);
   // With the shader pass on, the world so far is handed to it to be lit (shadows, lamps, night); the rest of the frame is its overlay.
-  const lit = lightWorld(ctx, { snap, selfId: s.myId, selfAngle: f.selfAngle, tl, br, dark, now, airLanded: !!snap.airdrop && airClock !== null && airClock >= snap.airdrop.landAt, solids: shadows ? [...walls, ...standing, ...crates] : [], occluders: shadows && geo ? [...polyOccluders(geo.map, view), ...doorOccluders(leaves, view)] : undefined, decor, fx });
-  if (dark > 0) {
-    if (!lit) drawNightFx(ctx, tl, br, dark, now, mood);
-    if (zombies.length) drawHordeEyes(ctx, dark);
+  const lit = lightWorld(ctx, { snap, selfId: s.myId, selfAngle: f.selfAngle, tl, br, dark, now, airLanded: !!snap.airdrop && airClock !== null && airClock >= snap.airdrop.landAt, solids: shadows ? [...walls, ...standing, ...crates] : [], occluders: shadows && geo ? [...polyOccluders(geo.map, view), ...doorOccluders(leaves, view)] : undefined, decor, fx }, output);
+  if (dark > 0 && !lit) drawNightFx(ctx, tl, br, dark, now, mood);
+  if (ctx !== output) {
+    // WebGL has already taken the base texture. On a plain canvas, scale the lit environment back once.
+    if (!lit) {
+      output.setTransform(1, 0, 0, 1, 0, 0);
+      output.drawImage(ctx.canvas, 0, 0, ctx.canvas.width / scale, ctx.canvas.height / scale);
+    }
+    ctx = output;
+    k = dpr * cam.scale;
+    ctx.setTransform(k, 0, 0, k, dpr * (cam.w / 2 - cam.x * cam.scale), dpr * (cam.h / 2 - cam.y * cam.scale));
   }
+  if (dark > 0 && zombies.length) drawHordeEyes(ctx, dark);
   drawDust(ctx, tl, br, now, dark);
   drawVignette(ctx, cam.w, cam.h, dpr, 0.36 + 0.2 * dark);
   ctx.setTransform(k, 0, 0, k, dpr * (cam.w / 2 - cam.x * cam.scale), dpr * (cam.h / 2 - cam.y * cam.scale));

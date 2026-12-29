@@ -113,10 +113,11 @@ function feedWeather(w: LitWorld, reduced: boolean) {
 
 /**
  * Feeds this frame's lights and, when the lighting pass is running, captures the world drawn so far as the lit base and
- * clears the canvas so the rest of the frame draws as an unlit overlay. Returns true when it did, and drawWorld then
+ * clears the foreground canvas so the rest of the frame draws as an unlit overlay. Auto may draw the base smaller,
+ * in which case the shader samples it in normalized coordinates. Returns true when it did, and drawWorld then
  * skips ambience.ts's 2D night shade. Does nothing (and returns false) for any canvas but the game's, or with the pass off.
  */
-export function lightWorld(ctx: CanvasRenderingContext2D, w: LitWorld): boolean {
+export function lightWorld(base: CanvasRenderingContext2D, w: LitWorld, ctx = base): boolean {
   if (ctx.canvas.id !== 'game') return false;
   // The lights are fed whether or not the shader pass runs: the plain canvas paints the same ones (nightfx.ts).
   setLightClock(w.now);
@@ -126,7 +127,7 @@ export function lightWorld(ctx: CanvasRenderingContext2D, w: LitWorld): boolean 
   const view = { x0: w.tl.x, y0: w.tl.y, x1: w.br.x, y1: w.br.y };
   if (w.decor && w.fx) for (const { key, spec } of pickDecorLights(w.decor, view, w.fx, lightingActive() ? lightingBudget().decor : PLAIN_DECOR)) setLight(key, spec);
   if (!lightingActive()) return false;
-  if (!captureBase(ctx.canvas, view, [...occludersOf(w.solids, view, (k) => FACE[k]), ...(w.occluders ?? [])])) return false;
+  if (!captureBase(base.canvas, view, [...occludersOf(w.solids, view, (k) => FACE[k]), ...(w.occluders ?? [])])) return false;
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);

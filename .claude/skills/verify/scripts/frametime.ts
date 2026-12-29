@@ -52,11 +52,12 @@ const page = await openPage({
 const { cdp, js, exceptions, close } = page;
 if (DPR !== 1) await cdp('Emulation.setDeviceMetricsOverride', { width: VIEW.w, height: VIEW.h, deviceScaleFactor: DPR, mobile: false });
 await cdp('Page.navigate', { url: `${BASE}/?dev` });
-await serversListed(page);
+if (!await serversListed(page, 30_000)) { close(); throw new Error('The room list never loaded'); }
 await js(`document.querySelectorAll('#loadout-menu .weapon')[1].click(); document.getElementById('name').value = 'Bench'`);
 await js(SQUAD ? `document.getElementById('squad-start').click()` : `document.querySelector('#servers .server').click(); document.getElementById('play').click()`);
-for (let i = 0; i < 50 && !full; i++) await sleep(100);
+for (let i = 0; i < 200 && !full; i++) await sleep(100);
 
+if (!full) { close(); throw new Error('No initial snapshot from the match'); }
 const me = () => full?.players.find((p) => p.id === myId);
 const KEYS: Dir[] = ['right', 'down', 'left', 'up'];
 const aimAt = (x: number, y: number) => cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'none' });
@@ -96,7 +97,7 @@ sampling = true;
 await fightFor(SECONDS * 1000);
 sampling = false;
 const profile = PROFILE ? (await cdp('Profiler.stop')).profile : null;
-const [costs, bakesAfter, stamps, graphics]: [number[], number, number[], { setting: string; preset: string; fx: { mode: string }; renderer: string | null }] =
+const [costs, bakesAfter, stamps, graphics]: [number[], number, number[], { setting: string; preset: string; fx: { mode: string }; renderer: string | null; sceneScale?: number }] =
   await js(`[skirmishDev.takeFrameCosts(), skirmishDev.shadowBakes(), window.__raf, skirmishDev.pause.quality()]`);
 const bakes = bakesAfter - bakesBefore;
 const scene = (full as Snapshot | null)?.match.map;
@@ -114,7 +115,7 @@ const stats = (xs: number[]) => {
 const fmt = (o: ReturnType<typeof stats>) => `n=${o.n} avg=${o.avg.toFixed(2)} p50=${o.p50.toFixed(2)} p95=${o.p95.toFixed(2)} p99=${o.p99.toFixed(2)} max=${o.max.toFixed(2)}ms`;
 const intervals = stamps.slice(1).map((t, i) => t - stamps[i]!);
 log(`frametime ${VIEW.w}x${VIEW.h}${DPR !== 1 ? ` at DPR ${DPR}` : ''} ${SECONDS}s${SOFTWARE ? ' software-canvas' : ''} at ${new Date().toISOString()}`);
-log(`scene: ${scene} | ${graphics?.setting} → ${graphics?.preset}, FX ${graphics?.fx?.mode}, ${graphics?.renderer ?? 'no GL'}`);
+log(`scene: ${scene} | ${graphics?.setting} → ${graphics?.preset}, environment ${graphics?.sceneScale ?? 1}x, FX ${graphics?.fx?.mode}, ${graphics?.renderer ?? 'no GL'}`);
 log(`busy: avg ${(busy.players / busy.snaps).toFixed(1)} players, ${(busy.bullets / busy.snaps).toFixed(1)} bullets${SQUAD ? ` and ${(busy.zombies / busy.snaps).toFixed(1)} zombies` : ''} in view per snapshot`);
 log(`frame cost  ${fmt(stats(costs))}`);
 if (SOFTWARE) log(`rastered frame cost  ${fmt(stats(rastered))}`);

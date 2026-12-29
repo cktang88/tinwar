@@ -176,3 +176,37 @@ export function setKnobs(k: Knobs): void { current = k; }
 
 /** `n` scaled by a knob multiplier, never below zero. */
 export const scaled = (n: number, mul: number): number => Math.max(0, Math.round(n * mul));
+
+/**
+ * Auto can trim the pixel cost of the environment before dropping an entire preset. The foreground (including
+ * soldiers, shots and HUD) stays at the chosen DPR. Judge groups of frames so a single bake or GC cannot trip it.
+ * A steady 30 Hz screen is already at its refresh limit. Recovery takes several seconds to avoid cycling scales.
+ */
+export function createSceneScale() {
+  const steps = [1, 0.8, 0.625, 0.5];
+  let tier = 0, count = 0, slow = 0, verySlow = 0, fastMs = 0;
+  const clear = () => { count = slow = verySlow = 0; };
+  return {
+    reset() { tier = 0; fastMs = 0; clear(); },
+    push(ms: number) {
+      if (!(ms > 0 && ms < 1000)) { fastMs = 0; clear(); return; }
+      if (ms > 36) slow++;
+      if (ms > 60) verySlow++;
+      fastMs = ms < 19 ? fastMs + ms : 0;
+      if (fastMs >= 4000) {
+        tier = Math.max(0, tier - 1);
+        fastMs = 0;
+        clear();
+      } else if (++count >= 12) {
+        if (verySlow >= 8) tier = steps.length - 1;
+        else if (slow >= 6) tier = Math.min(steps.length - 1, tier + 1);
+        clear();
+      }
+    },
+    /** Small displays gain little from an extra copy. Keep at least a landscape phone's worth of pixels. */
+    scale(pixels: number) {
+      if (!tier || pixels <= 600_000) return 1;
+      return Math.max(steps[tier]!, Math.sqrt(450_000 / pixels));
+    },
+  };
+}

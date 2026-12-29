@@ -1,6 +1,6 @@
 import { fxCapable, fxRenderer, fxPlanState, setFxPlan } from './postfx.ts';
 import { setWaterPlan } from './themes/harborwater.ts';
-import { PRESET_INFO, autoPick, createDegrader, createFrameGate, createMeter, knobs, knobsFor, setKnobs, stepDown, type Env, type Knobs, type PresetId } from './quality.ts';
+import { PRESET_INFO, autoPick, createDegrader, createFrameGate, createMeter, createSceneScale, knobs, knobsFor, setKnobs, stepDown, type Env, type Knobs, type PresetId } from './quality.ts';
 import { browserStore, onSettings, settings } from './settings.ts';
 
 /**
@@ -19,8 +19,10 @@ let cap: PresetId | null = null;
 let onResize: (() => void) | null = null;
 let notify: ((message: string) => void) | null = null;
 const meter = createMeter();
+const scene = createSceneScale();
+export const sceneScale = (pixels: number) => scene.scale(pixels);
 const gate = createFrameGate(2000, typeof document !== 'undefined' && document.hidden);
-if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { gate.setHidden(document.hidden, performance.now()); degrader.reset(); });
+if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { gate.setHidden(document.hidden, performance.now()); degrader.reset(); scene.reset(); });
 const degrader = createDegrader();
 let probeSum = 0, probeN = 0, probed = false;
 
@@ -72,6 +74,7 @@ export function initQuality(opts: { resize(): void; toast(message: string): void
     // Reset to defaults, or choosing Auto again, is asking Auto to start over: the ceiling slow frames set (here and remembered) goes.
     if (changed === null || (changed === 'quality' && s.quality === 'auto')) liftCap();
     degrader.reset();
+    scene.reset();
     applyQuality();
   });
   applyQuality();
@@ -90,6 +93,8 @@ export function frameTick(frameMs: number, now: number, inMatch: boolean): void 
       if (settings().quality === 'auto') applyQuality();
     }
   }
+  if (!inMatch || !trusted || settings().quality !== 'auto' || settings().adv.dprCap !== undefined) scene.reset();
+  else scene.push(frameMs);
   if (!inMatch || settings().quality !== 'auto' || !trusted) { degrader.reset(); return; }
   if (!degrader.push(frameMs, now)) return;
   const lower = stepDown(auto.preset);

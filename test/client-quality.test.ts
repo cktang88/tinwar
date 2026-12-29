@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PRESETS, PRESET_IDS, autoPick, createDegrader, createMeter, knobsFor, sanitizeAdv, stepDown, type Env, type Knobs } from '../src/client/quality.ts';
+import { PRESETS, PRESET_IDS, autoPick, createDegrader, createMeter, createSceneScale, knobsFor, sanitizeAdv, stepDown, type Env, type Knobs } from '../src/client/quality.ts';
 
 const env = (o: Partial<Env> = {}): Env => ({ glOk: true, dpr: 1, touch: false, renderer: 'ANGLE (NVIDIA, NVIDIA GeForce RTX 3070 Direct3D11)', deviceMemory: 8, probeMs: 8, ...o });
 
@@ -140,4 +140,24 @@ test('the ceiling Auto lowered to after slow frames is lifted by Reset to defaul
   } finally {
     Object.assign(globalThis, saved);
   }
+});
+
+test('Auto scales only sustained slow scenes, leaves small screens alone and recovers slowly', () => {
+  const scene = createSceneScale();
+  const run = (ms: number, n: number) => { for (let i = 0; i < n; i++) scene.push(ms); };
+  const pixels = 1920 * 1080;
+  for (let i = 0; i < 20; i++) { run(33.33, 11); run(350, 1); }
+  assert.equal(scene.scale(pixels), 1);
+  run(50, 12);
+  assert.equal(scene.scale(pixels), 0.8);
+  run(75, 12);
+  assert.equal(scene.scale(pixels), 0.5);
+  assert.equal(scene.scale(852 * 393), 1);
+  assert.ok(scene.scale(1280 * 720) ** 2 * 1280 * 720 >= 449999);
+  run(16, 240);
+  assert.equal(scene.scale(pixels), 0.5);
+  run(16, 10);
+  assert.equal(scene.scale(pixels), 0.625);
+  scene.reset();
+  assert.equal(scene.scale(pixels), 1);
 });
