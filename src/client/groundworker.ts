@@ -40,7 +40,7 @@ scope.onmessage = async (e) => {
     await Promise.race([loadFaces(), new Promise((r) => setTimeout(r, 3000))]);
     const t0 = performance.now();
     const c = new OffscreenCanvas(groundLayerSide(m.size), groundLayerSide(m.size));
-    const g = c.getContext('2d');
+    const g = c.getContext('2d', { alpha: false });
     if (!g) throw new Error('no 2d OffscreenCanvas');
     groundTransform(g);
     const plan = floorPlanOf(m.map);

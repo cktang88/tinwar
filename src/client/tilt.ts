@@ -213,10 +213,12 @@ export const groundLayerSide = (size: number) => Math.ceil((size + LAYER_PAD * 2
 /** Sets a layer's context to draw in world units. */
 export const groundTransform = (g: { setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void }) => g.setTransform(LAYER_SCALE, 0, 0, LAYER_SCALE, LAYER_PAD * LAYER_SCALE, LAYER_PAD * LAYER_SCALE);
 
-function layerCanvas(size: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+// The finished ground fills every pixel, including the margin outside the map.
+// Declare that up front so a full-screen floor blit can skip blending. Shadow masks still need alpha.
+function layerCanvas(size: number, alpha = false): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas');
   c.width = c.height = groundLayerSide(size);
-  const g = c.getContext('2d')!;
+  const g = c.getContext('2d', { alpha })!;
   groundTransform(g);
   return [c, g];
 }
@@ -473,14 +475,14 @@ export function createGroundCache() {
       fg.fillRect(-LAYER_PAD, -LAYER_PAD, size + LAYER_PAD * 2, size + LAYER_PAD * 2);
       fillAO(fg, placed);
       floor = f;
-      const [h, hg] = layerCanvas(size);
+      const [h, hg] = layerCanvas(size, true);
       fillHulls(hg, placed);
       hard = h;
     }
     movingKey = key;
     let source = hard;
     if (moving.length) {
-      const [all, g] = layerCanvas(size);
+      const [all, g] = layerCanvas(size, true);
       g.setTransform(1, 0, 0, 1, 0, 0);
       g.drawImage(hard, 0, 0);
       g.setTransform(LAYER_SCALE, 0, 0, LAYER_SCALE, LAYER_PAD * LAYER_SCALE, LAYER_PAD * LAYER_SCALE);

@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildingSolid, crateSolid, createGroundCache, drawSolids, FACE, FOOT, LIGHT, LIP, MATERIALS, paintSolids, shadowHull, standsUp, wallSolids, type Solid } from '../src/client/tilt.ts';
+import { buildingSolid, crateSolid, createGroundCache, drawSolids, FACE, FOOT, groundLayerSide, LIGHT, LIP, MATERIALS, paintSolids, shadowHull, standsUp, wallSolids, type Solid } from '../src/client/tilt.ts';
 import { ROYALE, WORLD } from '../src/shared/defs.ts';
 import { MAPS } from '../src/shared/maps.ts';
 
@@ -94,6 +94,30 @@ test('the ground layer paints and traces the map once per layout and re-blurs on
   assert.deepEqual([cache.bakes(), traced], [4, 2], 'a new layout traces the map again');
 });
 
+test('the ground is opaque for the full-screen blit but the siege shadow mask keeps its transparency', () => {
+  const { ctx } = recorder();
+  const had = document;
+  const contexts = new Map<unknown, boolean>();
+  Object.assign(globalThis, { document: { createElement: () => {
+    const c = { width: 0, getContext: (_: string, options?: CanvasRenderingContext2DSettings) => {
+      if (c.width === groundLayerSide(3000)) contexts.set(c, options?.alpha ?? true);
+      return ctx;
+    } };
+    return c;
+  } } });
+  try {
+    const cache = createGroundCache();
+    const world = cache.get('map', 3000, () => [], 'static');
+    assert.equal(contexts.get(world.canvas), false);
+    contexts.clear();
+    const siege = cache.get('outpost', 3000, () => [], []);
+    assert.equal(contexts.get(siege.canvas), false);
+    assert.ok([...contexts.values()].some(Boolean), 'transparent mask for the layer composited over the floor');
+  } finally {
+    Object.assign(globalThis, { document: had });
+  }
+});
+
 test('a map wall is drawn in its own material whatever its shape, and a built wall in slate', () => {
   const long = { x: 0, y: 0, w: 400, h: 40 }, square = { x: 0, y: 0, w: 100, h: 100 };
   const kinds = wallSolids([
@@ -125,7 +149,7 @@ test('Outpost walls wear their own materials: the HESCO ring, its towers and the
 });
 
 test('a static map\'s ground baked ahead in slices is taken whole by the cache, which then bakes nothing itself', async () => {
-  const { prepareGround, mapSolids, groundLayerSide } = await import('../src/client/tilt.ts');
+  const { prepareGround, mapSolids } = await import('../src/client/tilt.ts');
   const { floorPlanOf } = await import('../src/client/floor.ts');
   const made: { width: number; height: number }[] = [];
   const g = globalThis as Record<string, unknown>;
