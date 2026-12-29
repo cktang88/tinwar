@@ -120,6 +120,42 @@ test('the ground layer paints and traces the map once per layout and re-blurs on
   assert.deepEqual([cache.bakes(), traced], [4, 2], 'a new layout traces the map again');
 });
 
+test('a siege change restores just the affected region, including removed shadows and neighbours', () => {
+  const { ctx, calls } = recorder();
+  const had = document;
+  Object.assign(globalThis, { document: { createElement: () => ({ getContext: () => ctx }) } });
+  try {
+    const cache = createGroundCache();
+    const wall = (x: number, kind: Solid['kind']): Solid => ({ kind, x, y: 200, w: 50, h: 50 });
+    const left = wall(50, 'wood'), middle = wall(1500, 'wood'), right = wall(2700, 'steel');
+    const stamp = (solids: Solid[]) => cache.get('outpost', 3000, () => [], solids);
+    const first = stamp([left, middle, right]);
+    calls.length = 0;
+    assert.equal(stamp([right, left, middle]), first);
+    assert.equal(calls.length, 0, 'reordering leaves the layer untouched');
+    const region = (solids: Solid[]) => {
+      calls.length = 0;
+      assert.equal(stamp(solids), first, 'reuse the output canvas');
+      const patch = calls.find((c) => c.name === 'drawImage' && c.args.length === 9)!.args;
+      assert.ok(patch[3]! < 250 && patch[4]! < 250, 'the distant buildings need no repaint');
+      const p = shadowHull(middle);
+      for (let i = 0; i < p.length; i += 2) {
+        const x = (p[i]! - first.x) * first.scale, y = (p[i + 1]! - first.y) * first.scale;
+        assert.ok(x > patch[1]! && x < patch[1]! + patch[3]! && y > patch[2]! && y < patch[2]! + patch[4]!, 'the whole shadow is restored');
+      }
+    };
+    region([right, left]);
+    middle.kind = 'steel';
+    region([right, left, middle]);
+    middle.kind = 'wood';
+    region([right, left, middle]);
+    cache.clear();
+    assert.notEqual(stamp([right, left, middle]), first);
+  } finally {
+    Object.assign(globalThis, { document: had });
+  }
+});
+
 test('the ground is opaque for the full-screen blit but the siege shadow mask keeps its transparency', () => {
   const { ctx } = recorder();
   const had = document;

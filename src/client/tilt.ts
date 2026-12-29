@@ -279,7 +279,7 @@ function registerCasters(solids: readonly Solid[]): void {
 
 /** The shadows of every taller registered solid that reach `s`'s top or front face, as polygons. */
 function shadowsOn(s: Solid): number[][] {
-  const key = `${s.kind}${s.x},${s.y},${s.w},${s.h}`;
+  const key = shapeKey(s);
   const known = castersOn.get(key);
   if (known) return known;
   const out: number[][] = [];
@@ -306,7 +306,8 @@ function shadowsOn(s: Solid): number[][] {
   return out;
 }
 
-const solidKey = (solids: readonly Solid[]) => solids.map((s) => `${s.kind}${s.x},${s.y},${s.w},${s.h}`).join('|');
+const shapeKey = (s: Solid) => `${s.kind}${s.x},${s.y},${s.w},${s.h}`;
+const solidKey = (solids: readonly Solid[]) => solids.map(shapeKey).join('|');
 
 /** A map's static solids, as the ground layer traces them: the curb round the world and every map wall (render.ts passes the same). */
 export const mapSolids = (worldSize: number, walls: readonly WallView[]): Solid[] => [...curbSolids(worldSize), ...wallSolids(walls.filter((w) => !w.built))];
@@ -431,22 +432,89 @@ function takePrepared(size: number, placed: readonly Solid[], plan?: FloorPlan):
   return p.layer;
 }
 
+const sameShape = (a: Solid, b: Solid) => a.kind === b.kind && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+
+type Patch = { x: number; y: number; w: number; h: number };
+/** Device pixels a build, upgrade or loss can affect, including contact shade and the whole cast shadow. */
+function changedGround(before: readonly Solid[] | null, after: readonly Solid[], side: number): Patch | null {
+  if (!before) return { x: 0, y: 0, w: side, h: side };
+  let left = side, top = side, right = 0, bottom = 0;
+  const include = (s: Solid) => {
+    const [x0, y0, x1, y1] = hullBox(s);
+    left = Math.min(left, Math.floor((x0 - AO_REACH + LAYER_PAD) * LAYER_SCALE));
+    top = Math.min(top, Math.floor((y0 - AO_REACH + LAYER_PAD) * LAYER_SCALE));
+    right = Math.max(right, Math.ceil((x1 + AO_REACH + LAYER_PAD) * LAYER_SCALE));
+    bottom = Math.max(bottom, Math.ceil((y1 + AO_REACH + LAYER_PAD) * LAYER_SCALE));
+  };
+  // A removal can shift every following building one spot, without changing its shadow.
+  const removed = new Map(before.map((s) => [shapeKey(s), s]));
+  for (const s of after) if (!removed.delete(shapeKey(s))) include(s);
+  for (const s of removed.values()) include(s);
+  const x = Math.max(0, left), y = Math.max(0, top);
+  const w = Math.min(side, right) - x, h = Math.min(side, bottom) - y;
+  return w > 0 && h > 0 ? { x, y, w, h } : null;
+}
+
+/** Restore the clean floor in the dirty rectangle, then replay the live shade. Mix the moving
+ * and permanent shadows before blurring so overlapping shadows never stack. */
+function refreshGround(o: CanvasRenderingContext2D, floor: HTMLCanvasElement, hard: HTMLCanvasElement, moving: readonly Solid[], { x, y, w, h }: Patch) {
+  o.save();
+  o.setTransform(1, 0, 0, 1, 0, 0);
+  o.beginPath();
+  o.rect(x, y, w, h);
+  o.clip();
+  o.drawImage(floor, x, y, w, h, x, y, w, h);
+  let source = hard, ox = 0, oy = 0;
+  if (moving.length) {
+    // Limit the blurred paths as well as the raster clip: a distant turret or wall should
+    // never turn a local repair into a pass across the whole base.
+    const x0 = x / LAYER_SCALE - LAYER_PAD - AO_REACH, x1 = (x + w) / LAYER_SCALE - LAYER_PAD + AO_REACH;
+    const y0 = y / LAYER_SCALE - LAYER_PAD - AO_REACH, y1 = (y + h) / LAYER_SCALE - LAYER_PAD + AO_REACH;
+    const near = moving.filter((s) => {
+      const [left, top, right, bottom] = hullBox(s);
+      return right > x0 && left < x1 && bottom > y0 && top < y1;
+    });
+    groundTransform(o);
+    fillAO(o, near);
+    o.setTransform(1, 0, 0, 1, 0, 0);
+    // Give the shadow filter pixels beyond the clip so it sees undisturbed neighbours at every edge.
+    const pad = Math.ceil(BLUR_PX * LAYER_SCALE * 4) + 1;
+    ox = Math.max(0, x - pad);
+    oy = Math.max(0, y - pad);
+    source = document.createElement('canvas');
+    source.width = Math.min(hard.width, x + w + pad) - ox;
+    source.height = Math.min(hard.height, y + h + pad) - oy;
+    const g = source.getContext('2d')!;
+    g.drawImage(hard, -ox, -oy);
+    g.setTransform(LAYER_SCALE, 0, 0, LAYER_SCALE, LAYER_PAD * LAYER_SCALE - ox, LAYER_PAD * LAYER_SCALE - oy);
+    fillHulls(g, near);
+  }
+  o.filter = `blur(${BLUR_PX * LAYER_SCALE}px)`;
+  o.globalAlpha = SHADOW_ALPHA;
+  o.drawImage(source, ox, oy);
+  o.restore();
+}
+
 export function createGroundCache() {
   let layout: unknown = null;
   let size = 0;
   let floor: HTMLCanvasElement | null = null;
   let hard: HTMLCanvasElement | null = null;
-  let movingKey: string | null = null;
+  let previous: Solid[] | null = null;
+  let output: CanvasRenderingContext2D | null = null;
   let layer: GroundLayer | null = null;
   let bakes = 0;
   const get = (nextLayout: unknown, worldSize: number, statics: () => readonly Solid[], moving: readonly Solid[] | 'static', plan?: FloorPlan): GroundLayer => {
-    const key = solidKey(moving === 'static' ? [] : moving);
-    if (nextLayout === layout && worldSize === size && key === movingKey && layer) return layer;
+    if (nextLayout === layout && worldSize === size && layer) {
+      // An undamaged and a worn wall of the same tier cast exactly the same shadow.
+      if (moving === 'static' && !previous) return layer;
+      if (moving !== 'static' && previous?.length === moving.length && previous.every((s, i) => sameShape(s, moving[i]!))) return layer;
+    }
     if (moving === 'static') {
       // A map with nothing that moves: the whole ground on one canvas, taken from a bake made ahead (prepareGround) when one waits.
       layout = nextLayout;
       size = worldSize;
-      movingKey = key;
+      previous = output = null;
       floor = hard = null;
       const placed = statics();
       registerCasters(placed);
@@ -461,7 +529,8 @@ export function createGroundCache() {
       bakes++;
       return layer;
     }
-    if (nextLayout !== layout || worldSize !== size || !floor || !hard) {
+    if (nextLayout !== layout || worldSize !== size || !floor || !hard || !layer || !output) {
+      release(layer);
       layout = nextLayout;
       size = worldSize;
       const placed = statics();
@@ -478,34 +547,21 @@ export function createGroundCache() {
       const [h, hg] = layerCanvas(size, true);
       fillHulls(hg, placed);
       hard = h;
+      const [out, o] = layerCanvas(size);
+      output = o;
+      previous = null;
+      layer = { canvas: out, x: -LAYER_PAD, y: -LAYER_PAD, scale: LAYER_SCALE };
     }
-    movingKey = key;
-    let source = hard;
-    if (moving.length) {
-      const [all, g] = layerCanvas(size, true);
-      g.setTransform(1, 0, 0, 1, 0, 0);
-      g.drawImage(hard, 0, 0);
-      g.setTransform(LAYER_SCALE, 0, 0, LAYER_SCALE, LAYER_PAD * LAYER_SCALE, LAYER_PAD * LAYER_SCALE);
-      fillHulls(g, moving);
-      source = all;
+    const patch = changedGround(previous, moving, floor.width);
+    if (patch) {
+      refreshGround(output, floor, hard, moving, patch);
+      bakes++;
     }
-    const [out, o] = layerCanvas(size);
-    o.setTransform(1, 0, 0, 1, 0, 0);
-    o.drawImage(floor, 0, 0);
-    if (moving.length) {
-      o.setTransform(LAYER_SCALE, 0, 0, LAYER_SCALE, LAYER_PAD * LAYER_SCALE, LAYER_PAD * LAYER_SCALE);
-      fillAO(o, moving);
-      o.setTransform(1, 0, 0, 1, 0, 0);
-    }
-    o.filter = `blur(${BLUR_PX * LAYER_SCALE}px)`;
-    o.globalAlpha = SHADOW_ALPHA;
-    o.drawImage(source, 0, 0);
-    bakes++;
-    layer = { canvas: out, x: -LAYER_PAD, y: -LAYER_PAD, scale: LAYER_SCALE };
+    previous = moving.map((s) => ({ ...s }));
     return layer;
   };
   /** Lets the layer go; the next `get` bakes afresh. */
-  const clear = () => { release(layer); layout = null; size = 0; floor = hard = null; movingKey = null; layer = null; };
+  const clear = () => { release(layer); layout = null; size = 0; floor = hard = null; previous = output = null; layer = null; };
   return { get, bakes: () => bakes, clear };
 }
 
@@ -668,7 +724,7 @@ function layoutOf(s: Solid): Layout {
 }
 
 function layoutAt(s: Solid): Layout {
-  const key = `${s.kind}${s.x},${s.y},${s.w},${s.h}`;
+  const key = shapeKey(s);
   const known = layouts.get(key);
   if (known) return known;
   const rand = seeded(((Math.round(s.x) * 73856093) ^ (Math.round(s.y) * 19349663) ^ (Math.round(s.w) * 83492791) ^ (Math.round(s.h) * 2654435761)) >>> 0);
