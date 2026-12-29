@@ -26,16 +26,17 @@ const intervals: number[] = [];
 const drawMs: number[] = [];
 const scales: Record<string, number> = {};
 const { sceneScale = () => 1 } = { ...quality };
-let i = 0, previous = 0, scale = 1, bodyId = 0;
+let i = 0, previous = 0, scale = 1, bodyId = 0, layeredFrames = 0;
 function frame(t: number) {
   if (i > warmup) {
     intervals.push(t - previous);
+    if (canvas.previousElementSibling?.id === 'scenery') layeredFrames++;
     // Attribute this interval to the frame just painted, before Auto sees the sample.
     const key = scale.toFixed(3);
     scales[key] = (scales[key] ?? 0) + 1;
   }
   if (i === clip.length) {
-    Object.assign(window, { renderResult: { intervals, drawMs, scale, scales, renderer: fxRenderer(), preset: quality.effectivePreset(), fx: fxState().mode } });
+    Object.assign(window, { renderResult: { intervals, drawMs, scale, scales, layeredFrames, renderer: fxRenderer(), preset: quality.effectivePreset(), fx: fxState().mode } });
     return;
   }
   const start = performance.now();

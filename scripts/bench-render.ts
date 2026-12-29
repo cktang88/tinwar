@@ -6,7 +6,7 @@
  */
 import { build } from 'esbuild';
 import { createServer } from 'node:http';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { renderClip } from './lib/render-clip.ts';
 import { MAP_IDS, MAPS, ROTATION, type MapId } from '../src/shared/maps.ts';
@@ -37,6 +37,12 @@ async function bundle(root: string) {
       // Checkouts predating the water worker have no water.js bundle.
     }
   }
+  // Serve the same layout, nameplate fonts and worker decals the game uses. Keep this a
+  // fixed set of URLs from the checkout, never a file path supplied by the request.
+  files.set('/style.css', readFileSync(join(root, 'public/style.css')));
+  for (const font of readdirSync(join(root, 'public/fonts'))) {
+    if (font.endsWith('.woff2')) files.set('/fonts/' + font, readFileSync(join(root, 'public/fonts', font)));
+  }
   return files;
 }
 
@@ -47,12 +53,13 @@ async function measure(files: Map<string, Uint8Array>, payload: string, prefix?:
   const server = createServer((req, res) => {
     if (req.url === '/') {
       res.setHeader('Content-Type', 'text/html');
-      res.end('<style>body{margin:0}canvas{position:absolute;inset:0}</style><canvas id="fx"></canvas><canvas id="game"></canvas><script type="module" src="/scene.js"></script>');
+      res.end('<!doctype html><link rel="stylesheet" href="/style.css"><canvas id="fx" hidden style="position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none"></canvas><canvas id="game"></canvas><script type="module" src="/scene.js"></script>');
       return;
     }
     const data = req.url === '/clip.json' ? payload : files.get(req.url!);
     if (!data) { res.writeHead(404).end(); return; }
-    res.setHeader('Content-Type', req.url === '/clip.json' ? 'application/json' : 'text/javascript');
+    const type = req.url === '/clip.json' ? 'application/json' : req.url === '/style.css' ? 'text/css' : req.url?.endsWith('.woff2') ? 'font/woff2' : 'text/javascript';
+    res.setHeader('Content-Type', type);
     res.end(data);
   });
   const page = await openPage({ profile: 'tinwar-scene-', discardProfile: true, viewport: { width, height }, args: process.env.SOFTWARE ? ['--disable-gpu', '--disable-accelerated-2d-canvas'] : [] });
@@ -74,7 +81,7 @@ async function measure(files: Map<string, Uint8Array>, payload: string, prefix?:
       writeFileSync(prefix + '.png', Buffer.from(shot.data, 'base64'));
     }
     result.browser = (await page.cdp('Browser.getVersion'))?.product;
-    return result as { intervals: number[]; preset: string; fx: string; scales: Record<string, number>; renderer?: string };
+    return result as { intervals: number[]; preset: string; fx: string; scales: Record<string, number>; layeredFrames: number; renderer?: string };
   } finally {
     page.close();
     server.close();
@@ -105,7 +112,7 @@ for (const [index, map] of maps.entries()) {
     if (prefix) writeFileSync(prefix + '.json', JSON.stringify({ map, build, run, width, height, seed, warmup, ...result }));
     times[build].push(...result.intervals);
     totals[build].push(...result.intervals);
-    console.log(`${result.preset}, FX ${result.fx}, scales ${JSON.stringify(result.scales)} | ${result.renderer ?? 'no GL'}`);
+    console.log(`${result.preset}, FX ${result.fx}, scales ${JSON.stringify(result.scales)}, layered ${result.layeredFrames} | ${result.renderer ?? 'no GL'}`);
     console.log(`FPS ${fmt(rates)}`);
   }
   if (runs.length > 1) report(map, times);
