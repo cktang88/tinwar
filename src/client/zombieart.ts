@@ -22,9 +22,9 @@ export const cellId = (cx: number, cy: number) => cy * 4096 + cx;
 /** Slack on top of the bite's own reach, since the drawn zombie sits a frame or two behind the server's. */
 export const BITE_SLACK = 6;
 
-function nearestOnRect(r: Rect, x: number, y: number): { x: number; y: number; d: number } {
+function nearestOnRect(r: Rect, x: number, y: number): { x: number; y: number; d2: number } {
   const nx = Math.max(r.x, Math.min(r.x + r.w, x)), ny = Math.max(r.y, Math.min(r.y + r.h, y));
-  return { x: nx, y: ny, d: Math.hypot(x - nx, y - ny) };
+  return { x: nx, y: ny, d2: (x - nx) ** 2 + (y - ny) ** 2 };
 }
 
 /**
@@ -37,21 +37,24 @@ export function biteTarget(
 ): BiteTarget | null {
   const reach = ZOMBIES[kind].radius + ZOM.biteReach + BITE_SLACK;
   for (const p of players) {
-    const d = Math.hypot(p.x - x, p.y - y);
-    if (d <= reach + p.r) return { on: 'player', x: x + ((p.x - x) / (d || 1)) * (d - p.r), y: y + ((p.y - y) / (d || 1)) * (d - p.r) };
+    const d2 = (p.x - x) ** 2 + (p.y - y) ** 2;
+    if (d2 > (reach + p.r) ** 2) continue;
+    const d = Math.sqrt(d2);
+    return { on: 'player', x: x + ((p.x - x) / (d || 1)) * (d - p.r), y: y + ((p.y - y) / (d || 1)) * (d - p.r) };
   }
   if (core) {
     const n = nearestOnRect(core, x, y);
-    if (n.d <= reach) return { on: 'core', x: n.x, y: n.y };
+    if (n.d2 <= reach * reach) return { on: 'core', x: n.x, y: n.y };
   }
+  if (!buildingAt.size) return null;
   const cx = Math.floor(x / ZOM.cell), cy = Math.floor(y / ZOM.cell);
-  let best: { x: number; y: number; d: number } | null = null;
+  let best: ReturnType<typeof nearestOnRect> | null = null;
   for (let dy = -1; dy <= 1; dy++) {
     for (let dx = -1; dx <= 1; dx++) {
       const b = buildingAt.get(cellId(cx + dx, cy + dy));
       if (!b) continue;
       const n = nearestOnRect(cellRect(b.cx, b.cy), x, y);
-      if (n.d <= reach && (!best || n.d < best.d)) best = n;
+      if (n.d2 <= reach * reach && (!best || n.d2 < best.d2)) best = n;
     }
   }
   return best ? { on: 'building', x: best.x, y: best.y } : null;
@@ -100,9 +103,11 @@ export const strideOf = (kind: ZombieKind) => ZOMBIES[kind].radius * 2.6;
 type Anim = {
   x: number; y: number; a: number; stride: number; speed: number; at: number;
   swingAt: number | null; phase: number; target: BiteTarget | null; kind: ZombieKind;
+  variant: Variant; seen: number;
 };
 
 const anims = new Map<number, Anim>();
+let animationFrame = 0;
 
 export type Strike = { kind: ZombieKind; target: BiteTarget; x: number; y: number; angle: number };
 
@@ -118,15 +123,16 @@ export function animateZombies(
   zombies: readonly ZombieView[], now: number, toward: { x: number; y: number },
   targetOf: (kind: ZombieKind, x: number, y: number) => BiteTarget | null, onStrike: (s: Strike) => void,
 ) {
-  const seen = new Set<number>();
+  // Distinguish repeated draws at the same clock time (e.g. a hit-stop) without building a set for each draw.
+  animationFrame++;
   for (const [id, k, x, y] of zombies) {
-    seen.add(id);
     const kind = ZOMBIE_KINDS[k]!;
     let z = anims.get(id);
     if (!z || z.kind !== kind) {
-      z = { x, y, a: Math.atan2(toward.y - y, toward.x - x), stride: id * 1.7, speed: 0, at: now, swingAt: null, phase: 0, target: null, kind };
+      z = { x, y, a: Math.atan2(toward.y - y, toward.x - x), stride: id * 1.7, speed: 0, at: now, swingAt: null, phase: 0, target: null, kind, variant: variantOf(id), seen: animationFrame };
       anims.set(id, z);
     }
+    z.seen = animationFrame;
     const dt = Math.max(0, Math.min(100, now - z.at)) / 1000;
     const moved = Math.hypot(x - z.x, y - z.y);
     if (moved > 0.25) z.a = turnToward(z.a, Math.atan2(y - z.y, x - z.x), dt * TURN_PER_SEC);
@@ -144,7 +150,7 @@ export function animateZombies(
     if (crossed(z.phase, phase, STRIKE_AT)) onStrike({ kind, target, x, y, angle: Math.atan2(target.y - y, target.x - x) });
     z.phase = phase;
   }
-  for (const id of anims.keys()) if (!seen.has(id)) anims.delete(id);
+  if (anims.size > zombies.length) for (const [id, z] of anims) if (z.seen !== animationFrame) anims.delete(id);
 }
 
 export const zombieAnim = (id: number): Readonly<Anim> | undefined => anims.get(id);
@@ -188,7 +194,7 @@ function posesOf(zombies: readonly ZombieView[], flashes: ReadonlyMap<number, nu
     const hitAt = flashes.get(id);
     const hit = hitAt === undefined ? 0 : Math.max(0, 1 - (now - hitAt) / (HIT_FLASH_MS * 1.6));
     const stride = z?.stride ?? 0;
-    const v = variantOf(id);
+    const v = z?.variant ?? variantOf(id);
     const c = Math.cos(a), s = Math.sin(a);
     const sway = Math.sin(stride) * b.sway * r * walk;
     // Knocked back along the heading on a hit, lunging toward the target on a swing.
@@ -586,7 +592,7 @@ function drawBars(ctx: CanvasRenderingContext2D, zombies: readonly ZombieView[])
 
 /** Sets a zombie's animation state directly, for the offline gallery and tests: heading, stride, speed and bite phase (null for none). */
 export function debugPose(id: number, kind: ZombieKind, a: number, stride: number, speed: number, bitePhase: number | null) {
-  anims.set(id, { x: 0, y: 0, a, stride, speed, at: 0, swingAt: bitePhase === null ? null : 0, phase: bitePhase ?? 0, target: null, kind });
+  anims.set(id, { x: 0, y: 0, a, stride, speed, at: 0, swingAt: bitePhase === null ? null : 0, phase: bitePhase ?? 0, target: null, kind, variant: variantOf(id), seen: animationFrame });
 }
 
 const frac = (n: number) => n - Math.floor(n);

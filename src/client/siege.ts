@@ -526,12 +526,14 @@ export function drawCoreTop(ctx: CanvasRenderingContext2D, run: RunView, now: nu
  * The horde: each zombie's walk and bite advanced from where it is drawn (zombieart.ts), each blow that lands on the core, a
  * building or a squad player bursting sparks and chips off it (siegefx.ts), then the horde drawn batched by kind.
  */
-export function drawZombies(ctx: CanvasRenderingContext2D, zombies: readonly ZombieView[], snap: Pick<Snapshot, 'run' | 'buildings' | 'players'>, flashes: ReadonlyMap<number, number>, now: number, pxPerUnit: number) {
+export function drawZombies(ctx: CanvasRenderingContext2D, zombies: readonly ZombieView[], snap: Pick<Snapshot, 'run' | 'buildings' | 'players'>, flashes: ReadonlyMap<number, number>, now: number, pxPerUnit: number, visible: readonly ZombieView[] = zombies) {
   const core = snap.run ? coreRectAt(snap.run.core) : null;
-  const buildingAt = new Map((snap.buildings ?? []).filter((b) => !isFloorKind(b.kind)).map((b) => [cellId(b.cx, b.cy), b]));
+  const buildingAt = new Map<number, BuildingView>();
+  for (const b of snap.buildings ?? []) if (!isFloorKind(b.kind)) buildingAt.set(cellId(b.cx, b.cy), b);
   const players = snap.players.filter((p) => p.alive).map((p) => ({ x: p.x, y: p.y, r: R }));
+  // Keep the whole snapshot's bite and walk clocks running while the camera pans. Only visible zombies need poses and sprites.
   animateZombies(zombies, now, snap.run?.core ?? { x: 0, y: 0 }, (kind, x, y) => biteTarget(kind, x, y, core, buildingAt, players), (st) => onStrike(siege, st, now));
-  drawHorde(ctx, zombies, flashes, now, pxPerUnit);
+  drawHorde(ctx, visible, flashes, now, pxPerUnit);
 }
 
 /**

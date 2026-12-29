@@ -8,6 +8,7 @@ import { CRACK_COUNT, coreCracks, coreStage, sputter } from '../src/client/corea
 import { bandAlpha, ALPHA_BANDS } from '../src/client/effects.ts';
 import { burst, createBudget, createPool, liveCount, particleAt, take } from '../src/client/particles.ts';
 import { coreFlash, createSiegeFx, due, onStrike, SIEGE_CAP } from '../src/client/siegefx.ts';
+import { drawZombies } from '../src/client/siege.ts';
 import { animateZombies, BITE_SLACK, biteTarget, cellId, clearZombieAnims, crossed, STRIKE_AT, swingPose, telegraphs, zombieAnim, type Strike } from '../src/client/zombieart.ts';
 
 const core = { x: 1500, y: 1500 };
@@ -107,6 +108,18 @@ test('a zombie standing at the core lands blows on its bite cadence; a walking o
   assert.ok((zombieAnim(2)?.stride ?? 0) > 1, 'the walker strode');
   animateZombies([], period * 6, core, target, () => {});
   assert.equal(zombieAnim(1), undefined, 'gone zombies are forgotten');
+});
+
+test('culling skips horde art while keeping the animation clocks of offscreen zombies', () => {
+  clearZombieAnims();
+  // No drawing methods here. An offscreen walker should never reach the canvas.
+  const ctx = {} as CanvasRenderingContext2D;
+  drawZombies(ctx, [[1, 0, 1800, 50, 10], [2, 0, 1700, 20, 10]], { players: [] }, new Map(), 0, 1, []);
+  drawZombies(ctx, [[1, 0, 1795, 50, 10]], { players: [] }, new Map(), 0, 1, []);
+  assert.equal(zombieAnim(1)?.x, 1795);
+  assert.ok((zombieAnim(1)?.stride ?? 0) > 1.7);
+  assert.equal(zombieAnim(2), undefined, 'same timestamp, different snapshot');
+  clearZombieAnims();
 });
 
 test('the strike budget thins a horde\'s blows to a lone spark instead of flooding the pool', () => {
