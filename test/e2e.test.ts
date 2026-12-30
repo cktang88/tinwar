@@ -122,6 +122,12 @@ test('end to end: accounts, three modes, movement, bot kills, chat, persisted st
   assert.deepEqual(servers.map((s) => [s.id, s.mode]), [['ffa', 'FFA'], ['tdm', 'TDM'], ['dom', 'DOM'], ['br', 'BR']]);
   // A room reads as a lobby of players: the list never says how many of them are people.
   for (const s of servers) assert.deepEqual(Object.keys(s).sort(), ['id', 'mode', 'players']);
+  const withMaps = await (await fetch(base + '/api/servers?maps=1')).json() as { id: string; map: string }[];
+  assert.deepEqual(withMaps.map((s) => s.id), servers.map((s) => s.id));
+  for (const s of withMaps) {
+    assert.deepEqual(Object.keys(s).sort(), ['id', 'map', 'mode', 'players']);
+    assert.equal(s.map, server.rooms.get(s.id)!.info().map);
+  }
   // A person's arrival moves bots only seconds later, and the room keeps two spare seats past its target (see `seatsChanged`).
   for (const s of servers) assert.ok(s.players >= WORLD.minPlayers && s.players <= WORLD.minPlayers + 2, `bots fill the room to minPlayers: ${s.players}`);
 

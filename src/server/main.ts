@@ -192,7 +192,13 @@ async function route(req: IncomingMessage, res: ServerResponse, rooms: Rooms, ac
   const path = url.pathname;
   if (req.method === 'GET' && path === '/healthz') return json(res, 200, { ok: true, rooms: rooms.all.size, ...rooms.load() });
   // How many are in each room, not how many of them are people: a room should read as a lobby of players (the server still knows, `info()`).
-  if (req.method === 'GET' && path === '/api/servers') return json(res, 200, [...rooms.all.values()].map((r) => r.info()).filter((info) => info.mode !== 'ZOM' && info.mode !== 'RNG').map(({ id, mode, players }) => ({ id, mode, players })));
+  if (req.method === 'GET' && path === '/api/servers') {
+    // The loadout screen can prepare the selected room's ground before the player joins.
+    const maps = url.searchParams.get('maps') === '1';
+    return json(res, 200, [...rooms.all.values()].map((r) => r.info())
+      .filter(({ mode }) => mode !== 'ZOM' && mode !== 'RNG')
+      .map(({ id, mode, players, map }) => maps ? { id, mode, players, map } : { id, mode, players }));
+  }
   if (req.method === 'POST' && path === '/api/squads') {
     if (!allowSquad(ipOf(req), Date.now())) return json(res, 429, { error: 'Too many squads. Try again in a minute.' });
     const room = rooms.openSquad();

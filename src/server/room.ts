@@ -53,7 +53,7 @@ type Client =
   /** `guest` is the name a guest's play is recorded under, fixed at join; null for an account, or a guest playing unrecorded. */
   | { k: 'joined'; ws: WebSocket; playerId: number; account: string | null; guest: string | null; lastChatAt: number; lastEmoteAt: number; lastRadioAt: number; aspect: number; look: LookSides | null; lookAt: number; since: number; encode: (snap: Snapshot) => string; inputs: InputQueue };
 
-export type RoomInfo = { id: string; mode: ModeId; players: number; humans: number };
+export type RoomInfo = { id: string; mode: ModeId; map: MapId; players: number; humans: number };
 
 export type Room = {
   id: string;
@@ -821,7 +821,7 @@ export function createRoom(id: string, mode: ModeId, seed: number, accounts: Acc
       net.sendMs += performance.now() - s0;
     },
     info() {
-      return { id, mode, players: world.players.size, humans: joined().length };
+      return { id, mode, map: world.map, players: world.players.size, humans: joined().length };
     },
     netStats() {
       const sizeOf = (v: unknown) => (Array.isArray(v) ? v.length : v instanceof Map || v instanceof Set ? v.size : null);
