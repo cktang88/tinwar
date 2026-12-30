@@ -97,6 +97,7 @@ import { cosLook, lookOfEquipped } from './cosmeticlook.ts';
 import type { SceneId } from './modecards.ts';
 import { createMenuScene } from './menuscene.ts';
 import { createAttract } from './attract.ts';
+import { createMatchGround } from './groundahead.ts';
 import { createGearStage } from './gearup.ts';
 import { createMenuFlow } from './menuflow.ts';
 import { createWardrobe } from './wardrobe.ts';
@@ -348,6 +349,7 @@ function onServerMsg(ws: WebSocket, msg: ServerMsg) {
       void checkAnniversary(msg.account);
       if (resumed) s.chat = [...resumed.chat, { from: '', text: 'Reconnected.', team: null, at: now }];
       setState({ phase: 'playing', s });
+      matchGround.deploy(msg.map);
     }
     return;
   }
@@ -1105,6 +1107,7 @@ async function pollServers() {
     servers = null;
   }
   if (servers && selectedRoom !== squad && !servers.some((sv) => sv.id === selectedRoom)) selectedRoom = servers[0]?.id ?? null;
+  if (servers && state.phase === 'menu' && flow.step === 'gear') prepareRoom();
   showServers();
   if (pendingMode && servers) {
     const want = pendingMode;
@@ -1309,7 +1312,14 @@ const menuScene = createMenuScene($<HTMLCanvasElement>('menu-scene'), reducedMot
 const gearStage = createGearStage($<HTMLCanvasElement>('gear-view'), { loadout: () => loadout, look: () => lookOfEquipped(wardrobe.state().equipped), calm: reducedMotion });
 // A live bot match behind the menu (attract.ts), drawn on the game canvas; the yard stands in until it is ready, and whenever it is off.
 const attract = createAttract({ canvas, ctx, menu: menuEl, fallback: menuScene, calm: reducedMotion, restore: resize });
-const flow = createMenuFlow({ menu: menuEl, stage: gearStage, scene: attract });
+const matchGround = createMatchGround();
+function prepareRoom() {
+  matchGround.select(mission === 'ZOM' ? undefined : servers?.find((sv) => sv.id === selectedRoom)?.map);
+}
+const flow = createMenuFlow({
+  menu: menuEl, stage: gearStage, scene: attract,
+  onStep: (step) => { if (step === 'gear') prepareRoom(); else matchGround.select(); },
+});
 /** The enlist plate on the first screen (guests only), and the death card's one quiet line when a guest has something at stake. */
 const enlist = mountEnlist($('enlist'), {
   auth: (kind, name, pass, email) => account.auth(kind, name, pass, email),

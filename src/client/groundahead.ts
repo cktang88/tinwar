@@ -1,5 +1,5 @@
 import type { AttractWorld } from './attractsim.ts';
-import { MAPS } from '../shared/maps.ts';
+import { MAPS, type MapId } from '../shared/maps.ts';
 import { adoptFloorPlan, floorPlanOf } from './floor.ts';
 import type { FromGround, ToGround } from './groundworker.ts';
 import { mapSolids, offerGround, prepareGround, type GroundPrep } from './tilt.ts';
@@ -23,16 +23,19 @@ const spawnGround = (): GroundWorkerLike | null => {
 
 export type GroundAheadDeps = {
   spawn?: () => GroundWorkerLike | null;
-  /** The page-side bake, sliced (tilt.ts `prepareGround`). */
-  sliced?: (w: AttractWorld) => GroundPrep;
+  /** The page-side bake, sliced (tilt.ts `prepareGround`). Return null to skip optional work. */
+  sliced?: (w: AttractWorld) => GroundPrep | null;
   /** Hands a finished bitmap to the ground cache (tilt.ts `offerGround`); returns its withdrawal. */
   offer?: (w: AttractWorld, image: ImageBitmap) => () => void;
 };
 
+const offerLayer = (w: AttractWorld, image: ImageBitmap) =>
+  offerGround(w.worldSize, mapSolids(w.worldSize, w.walls), MAPS[w.map].walls, image);
+
 export function createGroundAhead(d: GroundAheadDeps = {}) {
   const spawn = d.spawn ?? spawnGround;
   const sliced = d.sliced ?? ((w: AttractWorld) => prepareGround(w.worldSize, mapSolids(w.worldSize, w.walls), floorPlanOf(w.map)));
-  const offer = d.offer ?? ((w: AttractWorld, image: ImageBitmap) => offerGround(w.worldSize, mapSolids(w.worldSize, w.walls), MAPS[w.map].walls, image));
+  const offer = d.offer ?? offerLayer;
   /** The worker: not tried yet (undefined), running, or none (null: unsupported or failed, so every bake is sliced). */
   let worker: GroundWorkerLike | null | undefined;
   let nextId = 1;
@@ -92,5 +95,52 @@ export function createGroundAhead(d: GroundAheadDeps = {}) {
     /** Lets the worker go (the menu's backdrop ended); a later bake starts a new one. */
     close() { waiting.clear(); worker?.terminate(); worker = undefined; },
     get worker() { return !!worker; },
+  };
+}
+
+/**
+ * While the player equips a loadout, prepare just the selected room in a worker.
+ * Keep its bitmap private until the welcome confirms the map. The menu's attract
+ * match can be playing on a different map and has its own prepared ground.
+ */
+export function createMatchGround(d: Pick<GroundAheadDeps, 'spawn' | 'offer'> = {}) {
+  let selected: AttractWorld | undefined, prep: AheadPrep | undefined;
+  let ready: ImageBitmap | null = null, withdraw: (() => void) | undefined;
+  const ahead = createGroundAhead({
+    spawn: d.spawn,
+    sliced: () => null, // Never add speculative work to the menu's main thread.
+    offer(_, image) {
+      ready = image;
+      ahead.close();
+      return () => { if (ready === image) { ready = null; image.close(); } };
+    },
+  });
+
+  function clear() {
+    prep?.cancel();
+    ahead.close();
+    prep = selected = undefined;
+    withdraw?.();
+    withdraw = undefined;
+  }
+
+  return {
+    select(map?: MapId) {
+      if (map && selected?.map === map) return;
+      clear();
+      if (!map || map === 'outpost') return; // Siege shadows depend on what the squad built.
+      const def = MAPS[map];
+      // Polygon parts and temporary walls are excluded by mapSolids on both sides.
+      selected = { map, worldSize: def.size, walls: def.walls.map((w) => ({ ...w, built: false })) };
+      prep = ahead.prepare(selected);
+    },
+    deploy(map?: MapId) {
+      const world = selected;
+      const image = world && world.map === map ? ready : null;
+      if (image) ready = null; // Transfer ownership before cancelling the speculative job.
+      clear();
+      // The normal cache also checks the actual map size and static walls before taking the bitmap.
+      if (world && image) withdraw = (d.offer ?? offerLayer)(world, image);
+    },
   };
 }

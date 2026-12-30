@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { peekWorld } from '../src/client/attractsim.ts';
-import { createGroundAhead, type GroundWorkerLike } from '../src/client/groundahead.ts';
+import { createGroundAhead, createMatchGround, type GroundWorkerLike } from '../src/client/groundahead.ts';
 import type { FromGround, ToGround } from '../src/client/groundworker.ts';
 import type { GroundPrep } from '../src/client/tilt.ts';
 
@@ -109,4 +109,56 @@ test('the worker\'s floor plan comes back with its bitmap, so the page never pla
   assert.deepEqual(byName.decor!.fixtures, made.decor!.fixtures);
   assert.deepEqual(byName.decor!.marks, made.decor!.marks);
   assert.equal(floorPlanOf('geo-test'), byName, 'one plan per map, by id or by name');
+});
+
+test('gear selection prepares one room privately and offers the matching ground only after deployment', async () => {
+  const { mapSolids } = await import('../src/client/tilt.ts');
+  const wk = fakeWorker(), baked = image();
+  let handoffs = 0, withdrawals = 0;
+  const match = createMatchGround({
+    spawn: () => wk,
+    offer(w, value) {
+      assert.equal(w.map, 'plaza');
+      const world = peekWorld({ seed: 5, map: 'plaza', bots: 8 });
+      assert.deepEqual(mapSolids(w.worldSize, w.walls), mapSolids(world.worldSize, world.walls));
+      assert.equal(value, baked);
+      handoffs++;
+      return () => { withdrawals++; };
+    },
+  });
+  match.select('plaza');
+  match.select('plaza');
+  assert.equal(wk.sent.length, 1, 'a lobby poll should leave the existing bake running');
+  wk.reply({ t: 'baked', id: wk.sent[0]!.id, image: baked, ms: 1 });
+  assert.ok(wk.terminated);
+  assert.equal(handoffs, 0, 'the attract scene cannot take a private bitmap');
+  match.deploy('plaza');
+  assert.equal(handoffs, 1);
+  assert.equal(baked.closed, false, 'the ground cache now owns it');
+  match.select();
+  assert.equal(withdrawals, 1);
+});
+
+test('a changed choice, late bitmap, map rotation or unavailable worker never delays a join', () => {
+  const workers = [fakeWorker(), fakeWorker(), fakeWorker()];
+  let i = 0;
+  const match = createMatchGround({ spawn: () => workers[i++] ?? null, offer: () => assert.fail('wrong floor') });
+  match.select('outpost');
+  assert.equal(i, 0);
+  match.select('plaza');
+  match.select('park');
+  const [first, second, third] = workers;
+  const late = image(), stale = image();
+  assert.equal(first.terminated, true);
+  first.reply({ t: 'baked', id: first.sent[0]!.id, image: late, ms: 1 });
+  assert.ok(late.closed);
+  second.reply({ t: 'baked', id: second.sent[0]!.id, image: stale, ms: 1 });
+  match.deploy('quarry');
+  assert.ok(stale.closed);
+  match.select('park');
+  match.deploy('park');
+  assert.ok(third.terminated, 'the player joined before the worker finished');
+  match.select('park');
+  match.deploy('park');
+  assert.equal(i, 4);
 });

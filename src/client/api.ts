@@ -1,10 +1,11 @@
 import { ARMOR_IDS, COLOR_IDS, MODE_IDS, WEAPON_IDS, type ModeId } from '../shared/defs.ts';
+import { MAPS, type MapId } from '../shared/maps.ts';
 import { parseLoadout, type Loadout } from '../shared/protocol.ts';
 import { parseMuted, serializeMuted, type MutedNames } from './chatmute.ts';
 import { parsePicks, type Equipped, type Picks, type Slot } from '../shared/cosmetics.ts';
 import { parseProfile, type ProfileLite } from './progression.ts';
 
-export type ServerInfo = { id: string; mode: ModeId; players: number };
+export type ServerInfo = { id: string; mode: ModeId; players: number; map?: MapId };
 type Stats = { name: string; kills: number; deaths: number; score: number; games: number; best: number };
 export type Account = { token: string; name: string };
 
@@ -17,11 +18,12 @@ async function getJson(url: string, init?: RequestInit): Promise<unknown> {
 }
 
 export async function fetchServers(): Promise<ServerInfo[]> {
-  const data = await getJson('/api/servers');
+  const data = await getJson('/api/servers?maps=1');
   if (!Array.isArray(data)) return [];
   return data.flatMap((s): ServerInfo[] =>
     isObj(s) && (typeof s.id === 'string' || typeof s.id === 'number') && MODE_IDS.includes(s.mode as ModeId)
-      ? [{ id: String(s.id), mode: s.mode as ModeId, players: n(s.players) }]
+      ? [{ id: String(s.id), mode: s.mode as ModeId, players: n(s.players),
+          ...(typeof s.map === 'string' && Object.hasOwn(MAPS, s.map) && { map: s.map as MapId }) }]
       : []);
 }
 
